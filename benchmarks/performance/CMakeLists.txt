@@ -6,20 +6,20 @@ function(add_io_benches model library header)
     cmake_parse_arguments(ARG "" "" "ADAPTERS;LINK;DEFINITIONS" ${ARGN})
     set(adapters "")
     foreach(adapter ${ARG_ADAPTERS})
-        string(APPEND adapters "X(${adapter}) ")
+        string(APPEND adapters "IO_BENCH_ADAPTER(${adapter}) ")
     endforeach()
     string(SUBSTRING ${model} 0 1 initial)
     string(TOUPPER ${initial} initial)
     string(SUBSTRING ${model} 1 -1 rest)
-    foreach(scenario pingpong pump post)
+    foreach(scenario pingpong pump post idle)
         set(target bench_${model}_${scenario}_${library})
         add_executable(${target} bench_${scenario}.cpp $<TARGET_OBJECTS:alloc_stats>)
         target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks)
         target_compile_definitions(${target} PRIVATE
-            ADAPTER_HEADER="adapters/${model}/${header}"
-            BENCH_MODEL=${model}
-            BENCH_MODEL_NAME="${initial}${rest}"
-            "BENCH_ADAPTERS=${adapters}"
+            IO_BENCH_ADAPTER_HEADER="adapters/${model}/${header}"
+            IO_BENCH_MODEL=${model}
+            IO_BENCH_MODEL_NAME="${initial}${rest}"
+            "IO_BENCH_ADAPTERS=${adapters}"
             ${ARG_DEFINITIONS}
         )
         target_link_libraries(${target} PRIVATE benchmark::benchmark Threads::Threads ${ARG_LINK})
@@ -47,11 +47,7 @@ add_io_benches(proactor join_epoll join.hpp
 add_io_benches(proactor join_io_uring join.hpp
     ADAPTERS    JoinIoUringDefaultAdapter JoinIoUringHybridAdapter JoinIoUringSqpollAdapter
     LINK        join::io_uring
-    DEFINITIONS SQPOLL_CPU=${SQPOLL_CPU}
-)
-add_io_benches(proactor libuv libuv.hpp
-    ADAPTERS LibuvAdapter
-    LINK     uv_a
+    DEFINITIONS IO_BENCH_SQPOLL_CPU=${SQPOLL_CPU}
 )
 
 # reactor model (readiness): the scenario performs the I/O. Asio has no public reactor: it only appears as a proactor.
@@ -60,11 +56,11 @@ add_io_benches(reactor join_epoll join.hpp
     LINK     join::epoll
 )
 add_io_benches(reactor libev libev.hpp
-    ADAPTERS LibevEpollAdapter LibevPollAdapter LibevIoUringAdapter
+    ADAPTERS LibevEpollAdapter
     LINK     libev::libev
 )
 add_io_benches(reactor libevent libevent.hpp
-    ADAPTERS LibeventEpollAdapter LibeventPollAdapter
+    ADAPTERS LibeventEpollAdapter
     LINK     event_core_static event_pthreads_static
 )
 add_io_benches(reactor libuv libuv.hpp
@@ -72,11 +68,7 @@ add_io_benches(reactor libuv libuv.hpp
     LINK     uv_a
 )
 
-# ACE provides both models: ACE_Proactor (POSIX AIO on Linux) and ACE_Reactor (ACE_Dev_Poll_Reactor, epoll).
-add_io_benches(proactor ace ace.hpp
-    ADAPTERS AceProactorAdapter
-    LINK     ace::ace
-)
+# ACE reactor: ACE_Reactor over ACE_Dev_Poll_Reactor (epoll).
 add_io_benches(reactor ace ace.hpp
     ADAPTERS AceReactorAdapter
     LINK     ace::ace

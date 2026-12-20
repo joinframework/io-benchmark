@@ -43,6 +43,7 @@ foreach(backend epoll io_uring)
         ${join_SOURCE_DIR}/core/src/mac_address.cpp
         ${join_SOURCE_DIR}/core/src/ip_address.cpp
         ${join_SOURCE_DIR}/core/src/cpu.cpp
+        ${join_SOURCE_DIR}/core/src/file.cpp
     )
     target_include_directories(join_core_${backend}
         PUBLIC  ${JOIN_GENERATED_DIR} ${join_SOURCE_DIR}/core/include

@@ -39,24 +39,32 @@ fi
 
 REPETITIONS="${REPETITIONS:-5}"
 
+export IO_BENCH_SAMPLES_DIR="$RESULTS_DIR/runs/samples"
 rm -rf "$RESULTS_DIR/runs"
-mkdir -p "$RESULTS_DIR/runs"
+mkdir -p "$IO_BENCH_SAMPLES_DIR"
 
 echo ""
 echo "=== Running benchmarks ($REPETITIONS repetitions, loop on CPU $LOOP_CPU, benchmark thread on CPU $BENCH_CPU) ==="
+failed=0
 for rep in $(seq "$REPETITIONS"); do
     for bench in "$BUILD_DIR"/benchmarks/performance/bench_*; do
         [ -x "$bench" ] || continue
         name="$(basename "$bench")"
         name="${name#bench_}"
         echo "  repetition $rep/$REPETITIONS: $name"
-        "$bench" \
+        if ! timeout --signal=ABRT "${BENCH_TIMEOUT:-600}" "$bench" \
             --benchmark_format=json \
             --benchmark_out="$RESULTS_DIR/runs/${name}_$rep.json" \
-            --benchmark_min_warmup_time=0.2 ${BENCH_ARGS:-} > /dev/null
+            --benchmark_min_warmup_time=0.2 ${BENCH_ARGS:-} > /dev/null; then
+            echo "  FAILED: $name, repetition $rep" >&2
+            rm -f "$RESULTS_DIR/runs/${name}_$rep.json"
+            failed=$((failed + 1))
+        fi
     done
 done
 
 echo ""
 echo "=== Generating plots ==="
 python3 "$PLOTS_DIR/plot.py" "$RESULTS_DIR"/runs/*.json
+
+[ "$failed" -eq 0 ] || { echo "$failed runs failed or timed out" >&2; exit 1; }
