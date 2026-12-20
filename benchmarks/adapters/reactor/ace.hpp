@@ -1,153 +1,283 @@
-#pragma once
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Mathieu Rabine
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 
-// ACE reactor adapter: ACE_Reactor over ACE_Dev_Poll_Reactor (epoll), one ACE_Event_Handler per descriptor, its mask
-// changed with mask_ops. Tasks are posted with the reactor's own notification (ACE_Reactor::notify).
+#ifndef IO_BENCH_ADAPTERS_REACTOR_ACE_HPP
+#define IO_BENCH_ADAPTERS_REACTOR_ACE_HPP
 
+// bench.
+#include <common/reactor_scenarios.hpp>
+
+// Libraries.
 #include <ace/Dev_Poll_Reactor.h>
 #include <ace/Event_Handler.h>
 #include <ace/Init_ACE.h>
 #include <ace/Reactor.h>
 #include <ace/Thread.h>
 
+// C++.
 #include <memory>
 #include <vector>
 
-#include "common/reactor_scenarios.hpp"
-
-/// ACE::init () once per process: ACE does not survive ACE::fini () followed by ACE::init ().
-struct AceInit
+namespace bench
 {
-    AceInit ()
+    /**
+     * @brief ACE process initialization.
+     */
+    struct AceInit
     {
-        static const int initialized = ACE::init ();
-        static_cast<void> (initialized);
-    }
-};
-
-class AceReactorAdapter
-{
-public:
-    static constexpr const char* name = "ace/epoll";
-
-    struct Task : TaskBase, ACE_Event_Handler
-    {
-        int handle_exception (ACE_HANDLE) override
+        /**
+         * @brief create instance.
+         */
+        AceInit ()
         {
-            fn (this);
-            return 0;
+            static const int initialized = ACE::init ();
+            static_cast<void> (initialized);
         }
     };
 
-    struct Watch : ACE_Event_Handler
+    /**
+     * @brief ACE reactor adapter.
+     */
+    class AceReactorAdapter final
     {
-        ACE_HANDLE fd = ACE_INVALID_HANDLE;
-        ReadyCallback cb = nullptr;
-        void* ctx = nullptr;
-        ACE_Reactor_Mask mask = ACE_Event_Handler::NULL_MASK;
+    public:
+        /// library and backend.
+        static constexpr const char* name = "ace/epoll";
 
-        ACE_HANDLE get_handle () const override
+        /**
+         * @brief posted task.
+         */
+        struct Task : TaskBase, ACE_Event_Handler
         {
-            return fd;
-        }
-
-        int handle_input (ACE_HANDLE) override
-        {
-            cb (ctx, ReadyRead);
-            return 0;
-        }
-
-        int handle_output (ACE_HANDLE) override
-        {
-            cb (ctx, ReadyWrite);
-            return 0;
-        }
-    };
-
-    AceReactorAdapter ()
-    : _reactor (&_impl)
-    {
-        _thread.start ([this] {
-            _reactor.owner (ACE_Thread::self ());
-            _reactor.run_reactor_event_loop ();
-        });
-    }
-
-    ~AceReactorAdapter ()
-    {
-        _reactor.end_reactor_event_loop ();
-        _thread.join ();
-        for (auto& watch : _watches)
-        {
-            if (watch->mask != ACE_Event_Handler::NULL_MASK)
+            /**
+             * @brief run the task.
+             * @param handle notified handle.
+             * @return 0.
+             */
+            int handle_exception ([[maybe_unused]] ACE_HANDLE handle) override
             {
-                _reactor.remove_handler (watch->fd, ACE_Event_Handler::ALL_EVENTS_MASK | ACE_Event_Handler::DONT_CALL);
+                fn (this);
+                return 0;
             }
-        }
-        _watches.clear ();
-        _reactor.close ();
-    }
+        };
 
-    const LoopThread& thread () const noexcept
-    {
-        return _thread;
-    }
+        /**
+         * @brief watched descriptor.
+         */
+        struct Watch : ACE_Event_Handler
+        {
+            ACE_HANDLE fd = ACE_INVALID_HANDLE;                   /**< watched descriptor. */
+            ReadyCallback cb = nullptr;                           /**< readiness callback. */
+            void* ctx = nullptr;                                  /**< callback context. */
+            ACE_Reactor_Mask mask = ACE_Event_Handler::NULL_MASK; /**< watched ACE events. */
 
-    bool post (Task& task)
-    {
-        return _reactor.notify (&task, ACE_Event_Handler::EXCEPT_MASK) == 0;
-    }
+            /**
+             * @brief get the watched descriptor.
+             * @return watched descriptor.
+             */
+            ACE_HANDLE get_handle () const override
+            {
+                return fd;
+            }
 
-    Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
-    {
-        auto watch = std::make_unique<Watch> ();
-        watch->fd = fd;
-        watch->cb = cb;
-        watch->ctx = ctx;
-        _watches.push_back (std::move (watch));
-        want (_watches.back ().get (), read, write);
-        return _watches.back ().get ();
-    }
+            /**
+             * @brief report readability.
+             * @param handle ready handle.
+             * @return 0.
+             */
+            int handle_input ([[maybe_unused]] ACE_HANDLE handle) override
+            {
+                cb (ctx, Ready::Read);
+                return 0;
+            }
 
-    void want (Watch* watch, bool read, bool write)
-    {
-        ACE_Reactor_Mask mask = ACE_Event_Handler::NULL_MASK;
-        if (read)
-        {
-            mask |= ACE_Event_Handler::READ_MASK;
-        }
-        if (write)
-        {
-            mask |= ACE_Event_Handler::WRITE_MASK;
-        }
-        if (mask == watch->mask)
-        {
-            return;
-        }
-        int err = 0;
-        if (watch->mask == ACE_Event_Handler::NULL_MASK)
-        {
-            err = _reactor.register_handler (watch->fd, watch, mask);
-        }
-        else if (mask == ACE_Event_Handler::NULL_MASK)
-        {
-            err = _reactor.remove_handler (watch->fd,
-                                           ACE_Event_Handler::ALL_EVENTS_MASK | ACE_Event_Handler::DONT_CALL);
-        }
-        else
-        {
-            err = _reactor.mask_ops (watch->fd, mask, ACE_Reactor::SET_MASK);
-        }
-        if (err == -1)
-        {
-            fatal ("ace reactor");
-        }
-        watch->mask = mask;
-    }
+            /**
+             * @brief report writability.
+             * @param handle ready handle.
+             * @return 0.
+             */
+            int handle_output ([[maybe_unused]] ACE_HANDLE handle) override
+            {
+                cb (ctx, Ready::Write);
+                return 0;
+            }
+        };
 
-private:
-    AceInit _init;
-    ACE_Dev_Poll_Reactor _impl;
-    ACE_Reactor _reactor;
-    std::vector<std::unique_ptr<Watch>> _watches;
-    LoopThread _thread;
-};
+        /**
+         * @brief create instance.
+         */
+        AceReactorAdapter ()
+        : _reactor (&_impl)
+        {
+            _thread.start ([this] {
+                _reactor.owner (ACE_Thread::self ());
+                _reactor.run_reactor_event_loop ();
+            });
+        }
+
+        /**
+         * @brief copy constructor.
+         * @param other other object to copy.
+         */
+        AceReactorAdapter (const AceReactorAdapter& other) = delete;
+
+        /**
+         * @brief copy assignment operator.
+         * @param other other object to copy.
+         * @return current object.
+         */
+        AceReactorAdapter& operator= (const AceReactorAdapter& other) = delete;
+
+        /**
+         * @brief move constructor.
+         * @param other other object to move.
+         */
+        AceReactorAdapter (AceReactorAdapter&& other) = delete;
+
+        /**
+         * @brief move assignment operator.
+         * @param other other object to move.
+         * @return current object.
+         */
+        AceReactorAdapter& operator= (AceReactorAdapter&& other) = delete;
+
+        /**
+         * @brief destroy instance.
+         */
+        ~AceReactorAdapter ()
+        {
+            _reactor.end_reactor_event_loop ();
+            _thread.join ();
+            for (auto& watch : _watches)
+            {
+                if (watch->mask != ACE_Event_Handler::NULL_MASK)
+                {
+                    _reactor.remove_handler (watch->fd,
+                                             ACE_Event_Handler::ALL_EVENTS_MASK | ACE_Event_Handler::DONT_CALL);
+                }
+            }
+            _watches.clear ();
+            _reactor.close ();
+        }
+
+        /**
+         * @brief get the loop thread.
+         * @return loop thread.
+         */
+        const LoopThread& thread () const noexcept
+        {
+            return _thread;
+        }
+
+        /**
+         * @brief post a task to the loop.
+         * @param task task to post.
+         * @return true if posted.
+         */
+        bool post (Task& task)
+        {
+            return _reactor.notify (&task, ACE_Event_Handler::EXCEPT_MASK) == 0;
+        }
+
+        /**
+         * @brief watch a descriptor.
+         * @param fd descriptor.
+         * @param read watch for reading.
+         * @param write watch for writing.
+         * @param cb readiness callback.
+         * @param ctx callback context.
+         * @return watch.
+         */
+        Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
+        {
+            auto watch = std::make_unique<Watch> ();
+            watch->fd = fd;
+            watch->cb = cb;
+            watch->ctx = ctx;
+            _watches.push_back (std::move (watch));
+            want (_watches.back ().get (), read, write);
+            return _watches.back ().get ();
+        }
+
+        /**
+         * @brief change the watched events.
+         * @param watch watch.
+         * @param read watch for reading.
+         * @param write watch for writing.
+         */
+        void want (Watch* watch, bool read, bool write)
+        {
+            ACE_Reactor_Mask mask = ACE_Event_Handler::NULL_MASK;
+            if (read)
+            {
+                mask |= ACE_Event_Handler::READ_MASK;
+            }
+            if (write)
+            {
+                mask |= ACE_Event_Handler::WRITE_MASK;
+            }
+            if (mask == watch->mask)
+            {
+                return;
+            }
+            int err = 0;
+            if (watch->mask == ACE_Event_Handler::NULL_MASK)
+            {
+                err = _reactor.register_handler (watch->fd, watch, mask);
+            }
+            else if (mask == ACE_Event_Handler::NULL_MASK)
+            {
+                err = _reactor.remove_handler (watch->fd,
+                                               ACE_Event_Handler::ALL_EVENTS_MASK | ACE_Event_Handler::DONT_CALL);
+            }
+            else
+            {
+                err = _reactor.mask_ops (watch->fd, mask, ACE_Reactor::SET_MASK);
+            }
+            if (err == -1)
+            {
+                fatal ("ace reactor");
+            }
+            watch->mask = mask;
+        }
+
+    private:
+        /// ACE process initialization.
+        AceInit _init;
+
+        /// epoll reactor implementation.
+        ACE_Dev_Poll_Reactor _impl;
+
+        /// event loop.
+        ACE_Reactor _reactor;
+
+        /// watches.
+        std::vector<std::unique_ptr<Watch>> _watches;
+
+        /// loop thread.
+        LoopThread _thread;
+    };
+}
+
+#endif

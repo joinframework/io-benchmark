@@ -7,6 +7,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from matplotlib.colors import to_rgb
 
@@ -18,7 +19,6 @@ MODELS = [
 
 LIBRARY_ORDER = [
     "ace/epoll",
-    "ace/posix_aio",
     "asio/epoll",
     "asio/io_uring",
     "join/epoll",
@@ -26,10 +26,7 @@ LIBRARY_ORDER = [
     "join/io_uring_hybrid",
     "join/io_uring_sqpoll",
     "libev/epoll",
-    "libev/poll",
-    "libev/io_uring",
     "libevent/epoll",
-    "libevent/poll",
     "libuv/epoll",
 ]
 
@@ -73,6 +70,7 @@ def load_results(paths: list[str]) -> pd.DataFrame:
                 "variant":      parts[2],
                 "arg":          int(parts[4].split(":")[1]),
                 "library":      b.get("label", parts[3]),
+                "adapter":      parts[3],
                 "run":          path,
                 "items":        b.get("items_per_second", 0.0),
                 "bytes":        b.get("bytes_per_second", 0.0),
@@ -93,18 +91,41 @@ def load_results(paths: list[str]) -> pd.DataFrame:
 KEYS = ["model", "scenario", "variant", "arg", "library"]
 
 
-def best_runs(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep the fastest repetition of every case, with the counters measured in that same run."""
+def median_runs(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep the median repetition of every case, with the counters measured in that same run, and the rate range."""
     df = df.assign(rate=df["items"].where(df["items"] > 0, df["bytes"]))
-    idx = df.groupby(KEYS)["rate"].idxmax()
-    return df.loc[idx].reset_index(drop=True)
+    rows = []
+    for _, case in df.groupby(KEYS):
+        case = case.sort_values("rate")
+        row = case.iloc[(len(case) - 1) // 2].copy()
+        row["rate_min"], row["rate_max"] = case["rate"].min(), case["rate"].max()
+        rows.append(row)
+    return pd.DataFrame(rows).reset_index(drop=True)
+
+
+def pooled_latency(samples_dir: Path, adapters: dict) -> pd.DataFrame:
+    """Latency percentiles of every case that dumped its samples, every repetition pooled."""
+    pooled = {}
+    for path in samples_dir.glob("*.u32"):
+        model, scenario, variant, adapter, arg = path.name.split(".")[0].split("_")
+        if adapter in adapters:
+            pooled.setdefault((model, scenario, variant, int(arg), adapters[adapter]), []).append(
+                np.fromfile(path, dtype=np.uint32))
+    rows = []
+    for (model, scenario, variant, arg, library), chunks in sorted(pooled.items()):
+        samples = np.concatenate(chunks)
+        p50, p99, p999 = np.percentile(samples, [50, 99, 99.9])
+        rows.append({"model": model, "scenario": scenario, "variant": variant, "arg": arg, "library": library,
+                     "samples": len(samples), "lat_p50": p50, "lat_p99": p99, "lat_p999": p999})
+        print(f"  Latency samples: {model}/{scenario}/{variant}/{arg}/{library}: {len(samples)} from {len(chunks)} repetitions")
+    return pd.DataFrame(rows)
 
 
 def report_spread(df: pd.DataFrame) -> None:
     """Print the coefficient of variation of the rate across repetitions: the noise floor of every case."""
     df = df.assign(rate=df["items"].where(df["items"] > 0, df["bytes"]))
     stats = df.groupby(KEYS)["rate"].agg(["mean", "std", "count"])
-    stats = stats[stats["count"] > 1]
+    stats = stats[(stats["count"] > 1) & (stats["mean"] > 0)]
     if stats.empty:
         return
     cv = (stats["std"] / stats["mean"] * 100).sort_values(ascending=False)
@@ -126,7 +147,7 @@ def _ordered(series: pd.Series) -> pd.Series:
     return series.reindex(order[::-1])
 
 
-def _barh_ax(ax: plt.Axes, values: pd.Series, title: str, xlabel: str, fmt: str, xmax: float) -> None:
+def _barh_ax(ax: plt.Axes, values: pd.Series, title: str, xlabel: str, fmt: str, xmax: float, err=None) -> None:
     _style_ax(ax)
     ax.set_title(title, fontsize=10, fontweight="bold", loc="left", pad=6)
     ax.set_xlabel(xlabel, fontsize=9)
@@ -137,9 +158,13 @@ def _barh_ax(ax: plt.Axes, values: pd.Series, title: str, xlabel: str, fmt: str,
         return
     values = _ordered(values)
     libs   = values.index.tolist()
-    bars   = ax.barh(libs, values.tolist(), color=[_lib_color(lib, libs) for lib in libs],
-                     alpha=0.87, height=0.65, edgecolor="white")
-    ax.bar_label(bars, labels=[fmt.format(v) for v in values], padding=4, fontsize=8)
+    lo, hi = (err[0].reindex(libs), err[1].reindex(libs)) if err else (values, values)
+    xerr   = [(values - lo).clip(lower=0).tolist(), (hi - values).clip(lower=0).tolist()] if err else None
+    ax.barh(libs, values.tolist(), xerr=xerr, color=[_lib_color(lib, libs) for lib in libs],
+            alpha=0.87, height=0.65, edgecolor="white", error_kw={"elinewidth": 1, "capsize": 2, "ecolor": "#444444"})
+    for y, (v, end) in enumerate(zip(values, hi)):
+        ax.annotate(fmt.format(v), xy=(max(v, end), y), xytext=(4, 0), textcoords="offset points",
+                    va="center", fontsize=8)
 
 
 def _figure (rows: list, suptitle: str, out: Path) -> None:
@@ -154,12 +179,13 @@ def _figure (rows: list, suptitle: str, out: Path) -> None:
         axes[0][c].annotate(header, xy=(0.5, 1.0), xycoords="axes fraction", xytext=(0, 26),
                             textcoords="offset points", ha="center", fontsize=12, fontweight="bold",
                             color="#444444")
-    for r, (title, xlabel, fmt, values) in enumerate(rows):
+    for r, (title, xlabel, fmt, values, *spread) in enumerate(rows):
         for c, (model, _) in enumerate(MODELS):
             column = values.get(model, pd.Series(dtype=float))
-            peak = column.max () if not column.empty else 0
-            xmax = peak * 1.25 if peak > 0 else 1
-            _barh_ax(axes[r][c], column, title, xlabel, fmt, xmax)
+            err = spread[0].get(model) if spread else None
+            peak = max(column.max (), err[1].max ()) if err else column.max () if not column.empty else 0
+            xmax = max(peak * 1.25, 1)
+            _barh_ax(axes[r][c], column, title, xlabel, fmt, xmax, err)
     fig.tight_layout(rect=[0, 0, 1, 0.97])
     fig.savefig(out, dpi=130, bbox_inches="tight")
     print(f"  Saved: {out}")
@@ -176,14 +202,30 @@ def _per_model(df: pd.DataFrame, scenario: str, variant: str, arg: int, column) 
     return out
 
 
+def _spread(df: pd.DataFrame, scenario: str, variant: str, arg: int, column) -> dict:
+    """Low and high ends of a case for each model, the column applied to the slowest and fastest repetitions."""
+    def at(rate: str):
+        return lambda c: column(c.assign(items=c[rate].where(c["items"] > 0, c["items"]),
+                                         bytes=c[rate].where(c["items"] <= 0, c["bytes"])))
+    slow = _per_model(df, scenario, variant, arg, at("rate_min"))
+    fast = _per_model(df, scenario, variant, arg, at("rate_max"))
+    out = {}
+    for model in slow:
+        if not slow[model].empty:
+            out[model] = (np.minimum(slow[model], fast[model]), np.maximum(slow[model], fast[model]))
+    return out
+
+
 def plot_pingpong(df: pd.DataFrame, output_dir: Path) -> None:
     sub = df[df["scenario"] == "PingPong"]
     rows = []
     for variant in ["Tcp", "Udp"]:
         for conns in sorted(sub[sub["variant"] == variant]["arg"].unique()):
             label = "connection" if conns == 1 else "connections"
+            column = lambda c: c["items"] / 1e3
             rows.append((f"{variant.upper()}, {conns} {label}", "Round trips (k/s, higher is better)", "{:.0f}",
-                         _per_model(sub, "PingPong", variant, conns, lambda c: c["items"] / 1e3)))
+                         _per_model(sub, "PingPong", variant, conns, column),
+                         _spread(sub, "PingPong", variant, conns, column)))
     _figure(rows, "I/O Benchmark: Ping-pong (64 B)", output_dir / "performance_pingpong.png")
 
 
@@ -201,8 +243,9 @@ def plot_pump(df: pd.DataFrame, output_dir: Path) -> None:
     sub = df[df["scenario"] == "Pump"]
     rows = []
     for chunk in sorted(sub["arg"].unique()):
+        column = lambda c: c["bytes"] / 2**30
         rows.append((f"TCP, {chunk // 1024} KiB writes", "Throughput (GiB/s, higher is better)", "{:.2f}",
-                     _per_model(sub, "Pump", "Tcp", chunk, lambda c: c["bytes"] / 2**30)))
+                     _per_model(sub, "Pump", "Tcp", chunk, column), _spread(sub, "Pump", "Tcp", chunk, column)))
     _figure(rows, "I/O Benchmark: Pump", output_dir / "performance_pump.png")
 
 
@@ -211,12 +254,32 @@ def plot_post(df: pd.DataFrame, output_dir: Path) -> None:
     rows = []
     for burst in sorted(sub["arg"].unique()):
         if burst == 1:
+            column = lambda c: 1e6 / c["items"]
             rows.append(("Burst of 1: post and wait", "Round trip (µs, lower is better)", "{:.2f}",
-                         _per_model(sub, "Post", "Burst", burst, lambda c: 1e6 / c["items"])))
+                         _per_model(sub, "Post", "Burst", burst, column), _spread(sub, "Post", "Burst", burst, column)))
         else:
+            column = lambda c: c["items"] / 1e6
             rows.append((f"Burst of {burst}", "Tasks (M/s, higher is better)", "{:.1f}",
-                         _per_model(sub, "Post", "Burst", burst, lambda c: c["items"] / 1e6)))
+                         _per_model(sub, "Post", "Burst", burst, column), _spread(sub, "Post", "Burst", burst, column)))
     _figure(rows, "I/O Benchmark: Cross-thread post", output_dir / "performance_post.png")
+
+
+def plot_idle(runs: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> None:
+    cpu = runs[runs["scenario"] == "Idle"].groupby(KEYS)[["cpu_loop", "cpu_aux"]].median().reset_index()
+    total = lambda c: (c["cpu_loop"] + c["cpu_aux"]) * 100
+    rows = []
+    for variant, label in [("PingPong", "TCP ping-pong"), ("Post", "Post and wait")]:
+        for gap in sorted(cpu[cpu["variant"] == variant]["arg"].unique()):
+            for column, pct in [("lat_p50", "p50"), ("lat_p99", "p99")]:
+                rows.append((f"{label}, one every {gap / 1000:g} ms: {pct}", "Round trip (µs, lower is better)",
+                             "{:.1f}", _per_model(latency, "Idle", variant, gap, lambda c, col=column: c[col] / 1e3)))
+    for gap in sorted(cpu[cpu["variant"] == "PingPong"]["arg"].unique()):
+        rows.append((f"CPU of the loop and its helper threads, TCP ping-pong, one every {gap / 1000:g} ms",
+                     "CPU (% of one core, lower is better)", "{:.0f}", _per_model(cpu, "Idle", "PingPong", gap, total)))
+    for window in sorted(cpu[cpu["variant"] == "Loop"]["arg"].unique()):
+        rows.append(("CPU of the loop and its helper threads, no activity", "CPU (% of one core, lower is better)",
+                     "{:.0f}", _per_model(cpu, "Idle", "Loop", window, total)))
+    _figure(rows, "I/O Benchmark: Idle loop", output_dir / "idle.png")
 
 
 def plot_resources(df: pd.DataFrame, output_dir: Path) -> None:
@@ -259,12 +322,18 @@ def main() -> None:
         print("No results.")
         return
     report_spread(df)
-    df = best_runs(df)
+    adapters = dict(zip(df["adapter"], df["library"]))
+    runs = df
+    df = median_runs(df)
+    latency = pooled_latency(Path(sys.argv[1]).parent / "samples", adapters)
+    if latency.empty:
+        latency = df
 
     plot_pingpong(df, output_dir)
-    plot_latency(df, output_dir)
+    plot_latency(latency, output_dir)
     plot_pump(df, output_dir)
     plot_post(df, output_dir)
+    plot_idle(runs, latency, output_dir)
     plot_resources(df, output_dir)
 
     print("Done.")
