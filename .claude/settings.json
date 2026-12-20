@@ -11,6 +11,11 @@
       "Bash(git push origin main:*)",
       "Bash(git push -u origin main:*)",
       "Bash(git push origin HEAD:main:*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push * +*)",
+      "Bash(git push --set-upstream origin main:*)",
+      "Bash(git push -u origin HEAD:main:*)",
       "Bash(git merge:*)",
       "Bash(gh pr merge:*)"
     ]

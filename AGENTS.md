@@ -1,6 +1,6 @@
 # AGENTS.md
 
-**io-benchmark**: compares C and C++ asynchronous I/O libraries on Linux (ACE, Boost.Asio, Join, libev, libevent, libuv) in two models, reactor (readiness) and proactor (completion): TCP/UDP ping-pong, TCP pump, cross-thread post, plus the CPU, context switches, allocations and memory of each loop. Adapter contract in `README.md`, scenarios in `benchmarks/common/{scenarios,reactor_scenarios,proactor_scenarios}.hpp`, one adapter per library and model (`benchmarks/adapters/<reactor|proactor>/<library>.hpp`), one Google Benchmark binary per model, scenario and library (`bench_<model>_<scenario>_<library>`, declared by `add_io_benches` in `benchmarks/performance/CMakeLists.txt`). Dependencies are fetched by `cmake/deps.cmake` (Join from `main`); `FETCHCONTENT_SOURCE_DIR_<NAME>` points one to a local checkout. Raw results in `results/runs/` (gitignored), plots in `plots/` (committed), README tables and prose written from them.
+**io-benchmark**: compares C and C++ asynchronous I/O libraries on Linux (ACE, Boost.Asio, Join, libev, libevent, libuv) in two models, reactor (readiness) and proactor (completion): TCP/UDP ping-pong, TCP pump, cross-thread post, idle loop (latency and CPU of a quiet loop), plus the CPU, context switches, allocations and memory of each loop. Adapter contract in `README.md`, scenarios in `benchmarks/common/{scenarios,reactor_scenarios,proactor_scenarios}.hpp`, one adapter per library and model (`benchmarks/adapters/<reactor|proactor>/<library>.hpp`), one Google Benchmark binary per model, scenario and library (`bench_<model>_<scenario>_<library>[_<backend>]`, declared by `add_io_benches` in `benchmarks/performance/CMakeLists.txt`). Dependencies are fetched by `cmake/deps.cmake` (Join from `main`); `FETCHCONTENT_SOURCE_DIR_<NAME>` points one to a local checkout. Raw results in `results/runs/` (gitignored), plots in `plots/` (committed), README tables and prose written from them.
 
 ## Build and run
 
@@ -9,20 +9,20 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)
 ./scripts/run_bench.sh
 ```
 
-Requires liburing >= 2.3. The binaries pin their own threads (`LOOP_CPU`, `BENCH_CPU`, and `SQPOLL_CPU` at configure time): never wrap them in `taskset`.
+Requires liburing >= 2.3. The binaries pin their own threads (`LOOP_CPU` and `BENCH_CPU` from the environment, `SQPOLL_CPU` at configure time): never wrap them in `taskset`.
 
 ## Agent files
 
-Skills in `.agents/skills/<name>/SKILL.md`: compile, benchmark, add-library, create-pr; `<scratchpad>` in them is a temporary directory outside the repository. Run `clang-format` 19 on changed C++ files.
+Skills in `.agents/skills/<name>/SKILL.md`: compile, benchmark, add-library, create-pr; `<scratchpad>` in them is a temporary directory outside the repository. Run `clang-format-19` on changed C++ files.
 
-Changes to `AGENTS.md` and `.agents/` keep them tool-agnostic and short; `.claude/` is Claude Code only.
+Changes to `AGENTS.md` and `.agents/` keep them tool-agnostic and short; `CLAUDE.md` and `.claude/` are Claude Code only.
 
 ## Definition of done
 
-- **Dev loop**: build, then one short run of each binary concerned (`--benchmark_filter`, `--benchmark_min_time=0.1s`, `--benchmark_repetitions=3`); every adapter answers every configuration, no `error_occurred`, no hang, `allocs` unchanged where the change should not allocate.
+- **Dev loop**: build, then one short run of each binary concerned under `timeout` (e.g. `timeout 300`; `--benchmark_filter`, `--benchmark_min_time=0.1s`, `--benchmark_repetitions=3`); every adapter answers every configuration, no `error_occurred`, no hang, `allocs` unchanged where the change should not allocate.
 - **Closing** (once, when the user says ready to merge): full campaign on a quiet machine (skill `benchmark`); plots regenerated; README (tables, rankings, ratios, notes, conclusion, test machine, Join commit) checked against the new numbers.
 
-Report machine state, pinning, Join commit, repetitions, skipped configurations and the spread `plot.py` prints; never call a noisy or partial run done. A missing tool or wrong version: ask before installing (`sudo` if justified), else give the command with the `! ` prefix, and report the item **not verified**.
+Report machine state, pinning, Join commit, repetitions, skipped configurations and the spread `plot.py` prints; never call a noisy or partial run done. A missing tool or wrong version: ask before installing (`sudo` if justified), else give the user the command to run (`! ` prefix in Claude Code), and report the item **not verified**.
 
 ## Working agreements
 

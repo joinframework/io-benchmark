@@ -128,15 +128,23 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(ace)
 set(ACE_ROOT ${ace_SOURCE_DIR})
 file(WRITE ${ACE_ROOT}/ace/config.h "#include \"ace/config-linux.h\"\n")
-file(WRITE ${ACE_ROOT}/include/makeinclude/platform_macros.GNU
-    "static_libs_only = 1\nshared_libs = 0\ndebug = 0\noptimize = 1\ninline = 1\nthreads = 1\n"
-    "include $(ACE_ROOT)/include/makeinclude/platform_linux.GNU\n"
-    "CCFLAGS += -march=native -w\n")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(ACE_DEBUG 1)
+    set(ACE_OPTIMIZE 0)
+else()
+    set(ACE_DEBUG 0)
+    set(ACE_OPTIMIZE 1)
+endif()
+file(CONFIGURE OUTPUT ${ACE_ROOT}/include/makeinclude/platform_macros.GNU
+    CONTENT "static_libs_only = 1\nshared_libs = 0\ndebug = @ACE_DEBUG@\noptimize = @ACE_OPTIMIZE@\ninline = 1\nthreads = 1\ninclude $(ACE_ROOT)/include/makeinclude/platform_linux.GNU\nCCFLAGS += -march=native -w\n"
+    @ONLY)
 include(ProcessorCount)
 ProcessorCount(ACE_JOBS)
 add_custom_command(
     OUTPUT  ${ACE_ROOT}/lib/libACE.a
+    COMMAND ${CMAKE_COMMAND} -E env ACE_ROOT=${ACE_ROOT} make -C ${ACE_ROOT}/ace realclean
     COMMAND ${CMAKE_COMMAND} -E env ACE_ROOT=${ACE_ROOT} make -C ${ACE_ROOT}/ace -j${ACE_JOBS}
+    DEPENDS ${ACE_ROOT}/include/makeinclude/platform_macros.GNU
     COMMENT "Building ACE"
     VERBATIM
 )

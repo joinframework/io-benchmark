@@ -1,0 +1,16 @@
+[[hooks]]
+name = "git-policy"
+type = "pre_tool"
+match = "re:bash|process_start"
+strict = true
+command = 'python3 "$(git rev-parse --show-toplevel)/.vibe/hooks/git_guard.py"'
+timeout = 10.0
+description = "Block force-pushes, pushes to main, git merge and gh pr merge"
+
+[[hooks]]
+name = "format-cpp"
+type = "post_tool"
+match = 're:(file_system\.)?(edit|write_file)'
+command = 'python3 "$(git rev-parse --show-toplevel)/.vibe/hooks/format.py"'
+timeout = 60.0
+description = "Format edited C++ files with clang-format"
