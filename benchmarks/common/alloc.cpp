@@ -26,7 +26,10 @@
 #include <common/alloc.hpp>
 
 // C++.
+#include <algorithm>
+#include <cstdint>
 #include <cstddef>
+#include <atomic>
 #include <cerrno>
 
 // C.
@@ -41,17 +44,53 @@ void* __libc_malloc (size_t size);
 void __libc_free (void* ptr);
 }
 
-namespace bench
-{
-    namespace alloc
-    {
-        std::atomic<uint64_t> count{0};
-        std::atomic<int64_t> live{0};
-    }
-}
-
 namespace
 {
+    /**
+     * @brief allocation counters of a thread.
+     */
+    struct alignas (64) Slot
+    {
+        std::atomic<uint64_t> count{0}; /**< successful allocations. */
+        std::atomic<int64_t> live{0};   /**< bytes allocated minus bytes freed. */
+    };
+
+    static_assert (sizeof (Slot) == 64, "a slot must fill one cache line");
+
+    /// number of slots, the last one shared by the threads beyond.
+    constexpr size_t slotCount = 64;
+
+    /// allocation counters, one cache line per thread.
+    Slot slots[slotCount];
+
+    /// slots handed out.
+    std::atomic<size_t> slotsUsed{0};
+
+    /// slot of the calling thread.
+    thread_local Slot* threadSlot = nullptr;
+
+    // =========================================================================
+    //   CLASS     :
+    //   METHOD    : slot
+    // =========================================================================
+    inline Slot& slot () noexcept
+    {
+        if (!threadSlot)
+        {
+            threadSlot = &slots[std::min (slotsUsed.fetch_add (1, std::memory_order_relaxed), slotCount - 1)];
+        }
+        return *threadSlot;
+    }
+
+    // =========================================================================
+    //   CLASS     :
+    //   METHOD    : used
+    // =========================================================================
+    inline size_t used () noexcept
+    {
+        return std::min (slotsUsed.load (std::memory_order_relaxed), slotCount);
+    }
+
     // =========================================================================
     //   CLASS     :
     //   METHOD    : track
@@ -60,8 +99,9 @@ namespace
     {
         if (ptr)
         {
-            bench::alloc::count.fetch_add (1, std::memory_order_relaxed);
-            bench::alloc::live.fetch_add (static_cast<int64_t> (malloc_usable_size (ptr)), std::memory_order_relaxed);
+            Slot& self = slot ();
+            self.count.fetch_add (1, std::memory_order_relaxed);
+            self.live.fetch_add (static_cast<int64_t> (malloc_usable_size (ptr)), std::memory_order_relaxed);
         }
         return ptr;
     }
@@ -74,7 +114,41 @@ namespace
     {
         if (ptr)
         {
-            bench::alloc::live.fetch_sub (static_cast<int64_t> (malloc_usable_size (ptr)), std::memory_order_relaxed);
+            slot ().live.fetch_sub (static_cast<int64_t> (malloc_usable_size (ptr)), std::memory_order_relaxed);
+        }
+    }
+}
+
+namespace bench
+{
+    namespace alloc
+    {
+        // =========================================================================
+        //   CLASS     :
+        //   METHOD    : count
+        // =========================================================================
+        uint64_t count () noexcept
+        {
+            uint64_t total = 0;
+            for (size_t i = 0; i < used (); ++i)
+            {
+                total += slots[i].count.load (std::memory_order_relaxed);
+            }
+            return total;
+        }
+
+        // =========================================================================
+        //   CLASS     :
+        //   METHOD    : live
+        // =========================================================================
+        int64_t live () noexcept
+        {
+            int64_t total = 0;
+            for (size_t i = 0; i < used (); ++i)
+            {
+                total += slots[i].live.load (std::memory_order_relaxed);
+            }
+            return total;
         }
     }
 }
@@ -108,7 +182,7 @@ void* realloc (void* ptr, size_t size)
     void* out = __libc_realloc (ptr, size);
     if (!out && size)
     {
-        bench::alloc::live.fetch_add (static_cast<int64_t> (malloc_usable_size (ptr)), std::memory_order_relaxed);
+        slot ().live.fetch_add (static_cast<int64_t> (malloc_usable_size (ptr)), std::memory_order_relaxed);
         return nullptr;
     }
     return track (out);

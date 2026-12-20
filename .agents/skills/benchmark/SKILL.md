@@ -15,9 +15,9 @@ echo 0 | sudo tee /sys/devices/system/cpu/cpufreq/boost              # AMD / acp
 echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo    # Intel intel_pstate
 ```
 
-Run them with `sudo` only when justified, else give them to the user with the `! ` prefix. Remind the user of the original values at the end.
+Run them with `sudo` only when justified, else give them to the user to run (`! ` prefix in Claude Code). On `intel_pstate`, `run_bench.sh` reads boost as `unknown` and refuses to run: report it as a script defect, never work around it with `ALLOW_NOISY` for published numbers. Remind the user of the original values at the end.
 
-Pinning: `LOOP_CPU`, `BENCH_CPU` and `SQPOLL_CPU` (configure time) on three distinct physical cores, no SMT siblings (`lscpu -e=CPU,CORE`); the defaults 2, 4 and 6 only fit the README machine.
+Pinning: `LOOP_CPU` and `BENCH_CPU` from the environment (`LOOP_CPU=<a> BENCH_CPU=<b> ./scripts/run_bench.sh`), `SQPOLL_CPU` at configure time (`cmake -B build -DSQPOLL_CPU=<c>`, kept in the cache), on three distinct physical cores, no SMT siblings (`lscpu -e=CPU,CORE`); the defaults 2, 4 and 6 only fit the README machine.
 
 ## 2. Run
 
@@ -26,14 +26,14 @@ grep FETCHCONTENT_SOURCE_DIR_JOIN build/CMakeCache.txt    # empty for published 
 REPETITIONS=5 ./scripts/run_bench.sh
 ```
 
-The script rebuilds, refuses a wrong governor or boost (`ALLOW_NOISY=1` never for published numbers), waits for the clock to settle, runs every binary `REPETITIONS` times in separate processes into `results/runs/`, then `plots/plot.py` writes the PNGs and prints the spread of each benchmark.
+The script rebuilds, refuses a wrong governor or boost (`ALLOW_NOISY=1` never for published numbers), waits for the clock to settle, runs every binary `REPETITIONS` times in separate processes into `results/runs/`, then `plots/plot.py` writes the PNGs and prints the spread of each benchmark. `results/runs/` is wiped at start. Each process gets `BENCH_TIMEOUT` seconds (default 600): a failure or a timeout prints `FAILED`, drops that JSON and makes the script exit non-zero. The 1-connection ping-pong and the idle scenario write raw latency samples to `results/runs/samples/` (`IO_BENCH_SAMPLES_DIR`), pooled across repetitions for the percentiles; a binary rerun by hand must set it. Extra Google Benchmark flags go through `BENCH_ARGS`.
 
-Record the Join commit and its date: `git -C <join source> log -1 --format='%h %cs'`.
+Record the Join commit and its date: `git -C build/_deps/join-src log -1 --format='%h %cs'` (or the `FETCHCONTENT_SOURCE_DIR_JOIN` checkout).
 
 ## 3. Check and report
 
-- Every binary produced every configuration, no `error_occurred`.
+- The script exited 0 with no `FAILED` line; every binary produced every configuration, no `error_occurred`.
 - A spread above about 5% points to a noisy machine: rerun before concluding, name the outliers as the README Conditions row does. A gap smaller than the spread of the two figures is not a result.
 - Spinning loops (`cpu_loop` near 1) are read next to their latency, SQPOLL with `cpu_aux`.
 
-Update the README: test machine table (kernel, mitigations, toolchain, liburing, Join commit, pinning, conditions), then the prose of every Results section and the conclusion. Never keep a sentence the new numbers contradict, and never claim a gain or a mechanism the numbers do not show.
+Update the README: test machine table (frequency, CPU idle driver, governor and states, kernel, mitigations, toolchain, liburing, Join commit, pinning, conditions), then the prose of every Results section and the conclusion. Never keep a sentence the new numbers contradict, and never claim a gain or a mechanism the numbers do not show.

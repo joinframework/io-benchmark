@@ -157,7 +157,7 @@ namespace bench
         MemoryProbe ()
         {
             malloc_trim (0);
-            _heap = alloc::live.load (std::memory_order_relaxed);
+            _heap = alloc::live ();
             _rss = details::rssBytes ();
         }
 
@@ -198,7 +198,7 @@ namespace bench
          */
         void report (benchmark::State& state) const
         {
-            state.counters["mem_heap"] = static_cast<double> (alloc::live.load (std::memory_order_relaxed) - _heap);
+            state.counters["mem_heap"] = static_cast<double> (alloc::live () - _heap);
             state.counters["mem_rss"] = static_cast<double> (details::rssBytes () - _rss);
         }
 
@@ -229,7 +229,7 @@ namespace bench
             _benchCpu = details::clockSeconds (CLOCK_THREAD_CPUTIME_ID);
             details::threadTicks (loop.tid (), _utime, _stime);
             _ctxsw = details::threadCtxsw (loop.tid ());
-            _allocs = alloc::count.load (std::memory_order_relaxed);
+            _allocs = alloc::count ();
         }
 
         /**
@@ -270,7 +270,7 @@ namespace bench
          */
         void report (benchmark::State& state, uint64_t ops) const
         {
-            const uint64_t allocs = alloc::count.load (std::memory_order_relaxed) - _allocs;
+            const uint64_t allocs = alloc::count () - _allocs;
             const uint64_t ctxsw = details::threadCtxsw (_loop.tid ()) - _ctxsw;
             uint64_t utime = 0, stime = 0;
             details::threadTicks (_loop.tid (), utime, stime);
@@ -289,6 +289,7 @@ namespace bench
             state.counters["cpu_loop_sys"] = loopCpu * sysShare / wall;
             state.counters["cpu_aux"] = std::max (0.0, procCpu - loopCpu - benchCpu) / wall;
             state.counters["ctxsw"] = static_cast<double> (ctxsw) * perOp;
+            state.counters["ctxsw_rate"] = static_cast<double> (ctxsw) / wall;
             state.counters["allocs"] = static_cast<double> (allocs) * perOp;
         }
 

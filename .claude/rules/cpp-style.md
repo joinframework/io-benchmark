@@ -6,14 +6,14 @@ paths:
 
 # C++ style
 
-`.clang-format` is enforced (hook, or `clang-format` 19); never hand-format.
+`.clang-format` is enforced (hook, or `clang-format-19`); never hand-format.
 
 ## Layout
 - C++20, no extensions. Space before every `(` (`foo (a)`; except `operator~(T)`). Allman braces on every control statement, no one-line functions or lambdas. Constructor initializers one per line, leading comma. Digit separators `1'000'000`.
 - Header: MIT license, `#ifndef IO_BENCH_<NAME>_HPP` (no `#pragma once`), content in indented `namespace bench` (`bench::reactor`, `bench::proactor` for the model scenarios).
 - Include groups, in order: `// bench.`, `// Libraries.`, `// C++.`, `// C.` (kernel `<linux/...>` too); each group from the longest line to the shortest, never sorted alphabetically. `<common/...>` and `<adapters/...>` for the harness.
 - Include what you use: include the header of every symbol used directly, never rely on transitive includes (standard headers above all).
-- Header-only, classes implemented in class; the only source file is the malloc interposer `common/alloc.cpp`. Helpers nest in the owning class; helper namespaces are `details`. Harness code lives in `benchmarks/common/`, one adapter header per library and model in `benchmarks/adapters/<reactor|proactor>/`; a `bench_*.cpp` only defines its benchmarks and registers them through the `IO_BENCH_ADAPTER (Adapter)` macro expanded by `IO_BENCH_ADAPTERS`.
+- Header-only, classes implemented in class; the only source file besides the `bench_*.cpp` is the malloc interposer `common/alloc.cpp`. Helpers nest in the owning class; helper namespaces are `details`. Harness code lives in `benchmarks/common/`, one adapter header per library and model in `benchmarks/adapters/<reactor|proactor>/`; a `bench_*.cpp` only defines its benchmarks and registers them through the `IO_BENCH_ADAPTER (Adapter)` macro expanded by `IO_BENCH_ADAPTERS`.
 - Each out-of-class definition (the functions of `alloc.cpp`) has this banner, `CLASS` left empty for a free function:
 
 ```cpp

@@ -13,5 +13,5 @@ command -v "$cf" >/dev/null || { echo "format hook: clang-format is missing, not
 [ -f "$file" ] || exit 0
 "$cf" -i "$file" || { echo "format hook: $cf failed on $file" >&2; exit 2; }
 have=$("$cf" --version | sed -n 's/.*version \([0-9]*\)\..*/\1/p')
-[ -z "$v" ] || [ "$have" = "$v" ] || [ -e "$mark" ] || { touch "$mark"; echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"format hook: formatted with clang-format $have, CI uses $v; ask the user to install clang-format $v.\"}}"; }
+[ -z "$v" ] || [ "$have" = "$v" ] || [ -e "$mark" ] || { touch "$mark"; echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"format hook: formatted with clang-format $have, the project uses $v; ask the user to install clang-format $v.\"}}"; }
 exit 0

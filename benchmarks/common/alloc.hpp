@@ -27,7 +27,6 @@
 
 // C++.
 #include <cstdint>
-#include <atomic>
 
 namespace bench
 {
@@ -36,11 +35,17 @@ namespace bench
      */
     namespace alloc
     {
-        /// number of successful allocations since start.
-        extern std::atomic<uint64_t> count;
+        /**
+         * @brief get the number of successful allocations since start.
+         * @return number of allocations of all threads.
+         */
+        uint64_t count () noexcept;
 
-        /// bytes currently allocated.
-        extern std::atomic<int64_t> live;
+        /**
+         * @brief get the bytes currently allocated.
+         * @return bytes allocated of all threads.
+         */
+        int64_t live () noexcept;
     }
 }
 

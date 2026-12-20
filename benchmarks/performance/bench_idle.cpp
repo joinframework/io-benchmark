@@ -49,13 +49,10 @@ using bench::Post;
 static constexpr size_t messageSize = 64;
 
 /// latency samples reserved per benchmark.
-static constexpr size_t latencySamples = 65'536;
-
-/// gap between two requests in microseconds.
-static constexpr int64_t gapUs = 1'000;
+static constexpr size_t latencySamples = 131'072;
 
 /// idle window in milliseconds.
-static constexpr int64_t windowMs = 1'000;
+static constexpr int64_t windowMs = 5'000;
 
 /// quiet time before the idle window.
 static constexpr std::chrono::seconds settle{3};
@@ -71,12 +68,10 @@ static void BM_IdlePingPong (benchmark::State& state)
     scenario.run (1);
     scenario.clearLatencies ();
 
-    auto next = std::chrono::steady_clock::now ();
     RunProbe probe (adapter.thread ());
     for (auto _ : state)
     {
-        next += gap;
-        spinUntil (next);
+        spinUntil (std::chrono::steady_clock::now () + gap);
         scenario.run (1);
     }
     probe.report (state, static_cast<uint64_t> (state.iterations ()));
@@ -98,12 +93,10 @@ static void BM_IdlePost (benchmark::State& state)
     scenario.setup (adapter);
     scenario.run ();
 
-    auto next = std::chrono::steady_clock::now ();
     RunProbe probe (adapter.thread ());
     for (auto _ : state)
     {
-        next += gap;
-        spinUntil (next);
+        spinUntil (std::chrono::steady_clock::now () + gap);
         const auto start = std::chrono::steady_clock::now ();
         scenario.run ();
         const auto elapsed = std::chrono::steady_clock::now () - start;
@@ -141,14 +134,18 @@ static void BM_IdleLoop (benchmark::State& state)
     BENCHMARK_TEMPLATE (BM_IdlePingPong, bench::Adapter)        \
         ->Name (IO_BENCH_MODEL_NAME "/Idle/PingPong/" #Adapter) \
         ->ArgName ("gap_us")                                    \
-        ->Arg (gapUs)                                           \
+        ->Arg (100)                                             \
+        ->Arg (300)                                             \
+        ->Arg (1'000)                                           \
         ->MinTime (2)                                           \
         ->UseRealTime ()                                        \
         ->Unit (benchmark::kMicrosecond);                       \
     BENCHMARK_TEMPLATE (BM_IdlePost, bench::Adapter)            \
         ->Name (IO_BENCH_MODEL_NAME "/Idle/Post/" #Adapter)     \
         ->ArgName ("gap_us")                                    \
-        ->Arg (gapUs)                                           \
+        ->Arg (100)                                             \
+        ->Arg (300)                                             \
+        ->Arg (1'000)                                           \
         ->MinTime (2)                                           \
         ->UseRealTime ()                                        \
         ->Unit (benchmark::kMicrosecond);                       \

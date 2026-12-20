@@ -30,6 +30,7 @@
 
 // Libraries.
 #include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/bind_allocator.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/udp.hpp>
@@ -37,6 +38,7 @@
 
 // C++.
 #include <optional>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -53,6 +55,69 @@ namespace bench
          */
         struct Task : TaskBase
         {
+            alignas (std::max_align_t) unsigned char storage[64]; /**< handler storage. */
+        };
+
+        /**
+         * @brief allocator of the handler of a posted task.
+         */
+        template <typename T>
+        struct TaskAllocator
+        {
+            /// allocated type.
+            using value_type = T;
+
+            /**
+             * @brief create instance.
+             * @param owner task owning the storage.
+             */
+            explicit TaskAllocator (Task* owner) noexcept
+            : task (owner)
+            {
+            }
+
+            /**
+             * @brief create instance from an allocator of another type.
+             * @param other other allocator.
+             */
+            template <typename U>
+            TaskAllocator (const TaskAllocator<U>& other) noexcept
+            : task (other.task)
+            {
+            }
+
+            /**
+             * @brief get the storage of the task.
+             * @param n number of objects.
+             * @return storage of the task.
+             */
+            T* allocate ([[maybe_unused]] size_t n) noexcept
+            {
+                static_assert (sizeof (T) <= sizeof (Task::storage), "task storage too small for the handler");
+                static_assert (alignof (T) <= alignof (std::max_align_t), "handler over-aligned for the task storage");
+                return reinterpret_cast<T*> (task->storage);
+            }
+
+            /**
+             * @brief release the storage of the task.
+             * @param p storage.
+             * @param n number of objects.
+             */
+            void deallocate ([[maybe_unused]] T* p, [[maybe_unused]] size_t n) noexcept
+            {
+            }
+
+            /**
+             * @brief compare two allocators.
+             * @param other other allocator.
+             * @return true if they share the same task.
+             */
+            bool operator== (const TaskAllocator& other) const noexcept
+            {
+                return task == other.task;
+            }
+
+            Task* task; /**< task owning the storage. */
         };
 
         /**
@@ -134,9 +199,9 @@ namespace bench
          */
         bool post (Task& task)
         {
-            boost::asio::post (_ioc, [&task] {
-                task.fn (&task);
-            });
+            boost::asio::post (_ioc, boost::asio::bind_allocator (TaskAllocator<void> (&task), [&task] {
+                                   task.fn (&task);
+                               }));
             return true;
         }
 
