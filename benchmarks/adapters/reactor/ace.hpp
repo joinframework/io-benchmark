@@ -31,6 +31,7 @@
 // Libraries.
 #include <ace/Dev_Poll_Reactor.h>
 #include <ace/Event_Handler.h>
+#include <ace/Time_Value.h>
 #include <ace/Init_ACE.h>
 #include <ace/Reactor.h>
 #include <ace/Thread.h>
@@ -38,6 +39,7 @@
 // C++.
 #include <memory>
 #include <vector>
+#include <chrono>
 
 namespace bench
 {
@@ -91,6 +93,7 @@ namespace bench
             ReadyCallback cb = nullptr;                           /**< readiness callback. */
             void* ctx = nullptr;                                  /**< callback context. */
             ACE_Reactor_Mask mask = ACE_Event_Handler::NULL_MASK; /**< watched ACE events. */
+            Watch* next = nullptr;                                /**< next free watch. */
 
             /**
              * @brief get the watched descriptor.
@@ -120,6 +123,29 @@ namespace bench
             int handle_output ([[maybe_unused]] ACE_HANDLE handle) override
             {
                 cb (ctx, Ready::Write);
+                return 0;
+            }
+        };
+
+        /**
+         * @brief timer.
+         */
+        struct Timer : ACE_Event_Handler
+        {
+            long id = -1;               /**< timer queue identifier. */
+            TimerCallback cb = nullptr; /**< expiry callback. */
+            void* ctx = nullptr;        /**< callback context. */
+
+            /**
+             * @brief report an expiry.
+             * @param now expiry time.
+             * @param act asynchronous completion token.
+             * @return 0.
+             */
+            int handle_timeout ([[maybe_unused]] const ACE_Time_Value& now, [[maybe_unused]] const void* act) override
+            {
+                id = -1;
+                cb (ctx);
                 return 0;
             }
         };
@@ -178,6 +204,11 @@ namespace bench
                 }
             }
             _watches.clear ();
+            for (auto& timer : _timers)
+            {
+                cancel (timer.get ());
+            }
+            _timers.clear ();
             _reactor.close ();
         }
 
@@ -211,13 +242,21 @@ namespace bench
          */
         Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
         {
-            auto watch = std::make_unique<Watch> ();
+            Watch* watch = _free;
+            if (watch != nullptr)
+            {
+                _free = watch->next;
+            }
+            else
+            {
+                _watches.push_back (std::make_unique<Watch> ());
+                watch = _watches.back ().get ();
+            }
             watch->fd = fd;
             watch->cb = cb;
             watch->ctx = ctx;
-            _watches.push_back (std::move (watch));
-            want (_watches.back ().get (), read, write);
-            return _watches.back ().get ();
+            want (watch, read, write);
+            return watch;
         }
 
         /**
@@ -262,6 +301,64 @@ namespace bench
             watch->mask = mask;
         }
 
+        /**
+         * @brief stop watching a descriptor, closed by the scenario afterwards.
+         * @param watch watch.
+         */
+        void unwatch (Watch* watch)
+        {
+            want (watch, false, false);
+            watch->next = _free;
+            _free = watch;
+        }
+
+        /**
+         * @brief create a timer.
+         * @param cb expiry callback.
+         * @param ctx callback context.
+         * @return timer.
+         */
+        Timer* timer (TimerCallback cb, void* ctx)
+        {
+            auto timer = std::make_unique<Timer> ();
+            timer->cb = cb;
+            timer->ctx = ctx;
+            _timers.push_back (std::move (timer));
+            return _timers.back ().get ();
+        }
+
+        /**
+         * @brief arm a timer, replacing its pending expiry.
+         * @param timer timer.
+         * @param delay delay before expiry.
+         */
+        void arm (Timer* timer, std::chrono::nanoseconds delay)
+        {
+            cancel (timer);
+            const auto sec = std::chrono::duration_cast<std::chrono::seconds> (delay);
+            const auto usec = std::chrono::duration_cast<std::chrono::microseconds> (delay - sec);
+            timer->id = _reactor.schedule_timer (
+                timer, nullptr,
+                ACE_Time_Value (static_cast<time_t> (sec.count ()), static_cast<suseconds_t> (usec.count ())));
+            if (timer->id == -1)
+            {
+                fatal ("ace schedule_timer");
+            }
+        }
+
+        /**
+         * @brief cancel a timer.
+         * @param timer timer.
+         */
+        void cancel (Timer* timer)
+        {
+            if (timer->id != -1)
+            {
+                _reactor.cancel_timer (timer->id, nullptr, 1);
+                timer->id = -1;
+            }
+        }
+
     private:
         /// ACE process initialization.
         AceInit _init;
@@ -274,6 +371,12 @@ namespace bench
 
         /// watches.
         std::vector<std::unique_ptr<Watch>> _watches;
+
+        /// free watches.
+        Watch* _free = nullptr;
+
+        /// timers.
+        std::vector<std::unique_ptr<Timer>> _timers;
 
         /// loop thread.
         LoopThread _thread;

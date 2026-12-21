@@ -19,6 +19,7 @@ MODELS = [
 
 LIBRARY_ORDER = [
     "ace/epoll",
+    "ace/posix_aio",
     "asio/epoll",
     "asio/io_uring",
     "join/epoll",
@@ -85,6 +86,8 @@ def load_results(paths: list[str]) -> pd.DataFrame:
                 "lat_p50":      b.get("lat_p50_ns", 0.0),
                 "lat_p99":      b.get("lat_p99_ns", 0.0),
                 "lat_p999":     b.get("lat_p999_ns", 0.0),
+                "bg_posts":     b.get("bg_posts", 0.0),
+                "bg_timers":    b.get("bg_timers", 0.0),
             })
     return pd.DataFrame(rows)
 
@@ -146,11 +149,12 @@ def _ordered(series: pd.Series) -> pd.Series:
     return series.reindex(order[::-1])
 
 
-def _barh_ax(ax: plt.Axes, values: pd.Series, title: str, xlabel: str, fmt: str, xmax: float) -> None:
+def _barh_ax(ax: plt.Axes, values: pd.Series, title: str, xlabel: str, fmt: str, xmax: float,
+             xmin: float = 0) -> None:
     _style_ax(ax)
     ax.set_title(title, fontsize=10, fontweight="bold", loc="left", pad=6)
     ax.set_xlabel(xlabel, fontsize=9)
-    ax.set_xlim(0, xmax)
+    ax.set_xlim(xmin, xmax)
     if values.empty:
         ax.set_yticks([])
         ax.text(0.5, 0.5, "no data", transform=ax.transAxes, ha="center", va="center", color="grey")
@@ -164,24 +168,26 @@ def _barh_ax(ax: plt.Axes, values: pd.Series, title: str, xlabel: str, fmt: str,
                     va="center", fontsize=8)
 
 
-def _figure (rows: list, suptitle: str, out: Path) -> None:
-    """One row per case, one column per model, each column on its own x scale."""
+def _figure (rows: list, suptitle: str, out: Path, columns: list = MODELS) -> None:
+    """One row per case, one column per model (or per given column), each column on its own x scale."""
     if not rows:
         return
     n_libs = max((len(values) for row in rows for values in row[3].values()), default=1)
     row_h  = max(2.6, n_libs * 0.32 + 1.0)
-    fig, axes = plt.subplots(len(rows), len(MODELS), figsize=(16, row_h * len(rows)), squeeze=False)
+    fig, axes = plt.subplots(len(rows), len(columns), figsize=(16, row_h * len(rows)), squeeze=False)
     fig.suptitle(suptitle, fontsize=14, fontweight="bold")
-    for c, (model, header) in enumerate(MODELS):
+    for c, (model, header) in enumerate(columns):
         axes[0][c].annotate(header, xy=(0.5, 1.0), xycoords="axes fraction", xytext=(0, 26),
                             textcoords="offset points", ha="center", fontsize=12, fontweight="bold",
                             color="#444444")
     for r, (title, xlabel, fmt, values) in enumerate(rows):
-        for c, (model, _) in enumerate(MODELS):
+        for c, (model, _) in enumerate(columns):
             column = values.get(model, pd.Series(dtype=float))
             peak = column.max () if not column.empty else 0
+            low  = column.min () if not column.empty else 0
             xmax = max(peak * 1.25, 1)
-            _barh_ax(axes[r][c], column, title, xlabel, fmt, xmax)
+            xmin = min(low * 1.25, 0)
+            _barh_ax(axes[r][c], column, title, xlabel, fmt, xmax, xmin)
     fig.tight_layout(rect=[0, 0, 1, 0.97])
     fig.savefig(out, dpi=130, bbox_inches="tight")
     print(f"  Saved: {out}")
@@ -230,6 +236,41 @@ def plot_pump(df: pd.DataFrame, output_dir: Path) -> None:
     _figure(rows, "I/O Benchmark: Pump", output_dir / "performance_pump.png")
 
 
+DISK_COLUMNS = [
+    ("Cached", "Page cache: the cost of the library"),
+    ("Direct", "O_DIRECT: the device (NVMe)"),
+]
+
+
+def plot_disk(df: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> None:
+    disk = df[(df["model"] == "Proactor") & (df["scenario"] == "Disk")]
+    if disk.empty:
+        return
+
+    def per_variant(frame: pd.DataFrame, depth: int, column) -> dict:
+        out = {}
+        for variant, _ in DISK_COLUMNS:
+            case = frame[(frame["model"] == "Proactor") & (frame["scenario"] == "Disk") & (frame["variant"] == variant) &
+                         (frame["arg"] == depth)].set_index("library")
+            out[variant] = column(case) if not case.empty else pd.Series(dtype=float)
+        return out
+
+    depths = sorted(disk["arg"].unique())
+    rows = []
+    for depth in depths:
+        rows.append((f"Random 4 KiB reads, {depth} in flight", "Reads (k/s, higher is better)", "{:.0f}",
+                     per_variant(df, depth, lambda c: c["items"] / 1e3)))
+    for column, pct in [("lat_p50", "p50"), ("lat_p99", "p99")]:
+        rows.append((f"Read latency, {depths[0]} in flight: {pct}", "Latency (µs, lower is better)", "{:.1f}",
+                     per_variant(latency, depths[0], lambda c, col=column: c[col] / 1e3)))
+    rows.append((f"CPU of the loop and its helper threads per read, {depths[-1]} in flight",
+                 "CPU (µs per read, lower is better)", "{:.2f}",
+                 per_variant(df, depths[-1], lambda c: (c["cpu_loop"] + c["cpu_aux"]) / c["items"].where(c["items"] > 0) * 1e6)))
+    rows.append((f"Heap allocations per read, {depths[-1]} in flight", "Allocations (lower is better)", "{:.2f}",
+                 per_variant(df, depths[-1], lambda c: c["allocs"])))
+    _figure(rows, "I/O Benchmark: Disk (proactor)", output_dir / "disk.png", DISK_COLUMNS)
+
+
 def plot_post(df: pd.DataFrame, output_dir: Path) -> None:
     sub = df[df["scenario"] == "Post"]
     rows = []
@@ -243,6 +284,40 @@ def plot_post(df: pd.DataFrame, output_dir: Path) -> None:
             rows.append((f"Burst of {burst}", "Tasks (M/s, higher is better)", "{:.1f}",
                          _per_model(sub, "Post", "Burst", burst, column)))
     _figure(rows, "I/O Benchmark: Cross-thread post", output_dir / "performance_post.png")
+
+
+def plot_mixed(df: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> None:
+    mixed = df[(df["scenario"] == "Mixed") & (df["variant"] == "Tcp")]
+    if mixed.empty:
+        return
+    load = "10k posts/s and a 1 ms timer on the same loop"
+    args = sorted(mixed["arg"].unique())
+    rows = []
+    for conns in args:
+        label = "connection" if conns == 1 else "connections"
+        rows.append((f"TCP ping-pong, {conns} {label}, with {load}", "Round trips (k/s, higher is better)", "{:.0f}",
+                     _per_model(df, "Mixed", "Tcp", conns, lambda c: c["items"] / 1e3)))
+        plain = _per_model(df, "PingPong", "Tcp", conns, lambda c: c["items"])
+        busy = _per_model(df, "Mixed", "Tcp", conns, lambda c: c["items"])
+        rows.append((f"Throughput lost to the background load, {conns} {label}", "Loss (%, lower is better)", "{:.1f}",
+                     {m: ((plain[m] - busy[m]) / plain[m] * 100).dropna() for m in busy}))
+    for column, pct in [("lat_p50", "p50"), ("lat_p99", "p99")]:
+        rows.append((f"Round trip with {load}, 1 connection: {pct}", "Round trip (µs, lower is better)", "{:.1f}",
+                     _per_model(latency, "Mixed", "Tcp", 1, lambda c, col=column: c[col] / 1e3)))
+        plain = _per_model(latency, "PingPong", "Tcp", 1, lambda c, col=column: c[col] / 1e3)
+        busy = _per_model(latency, "Mixed", "Tcp", 1, lambda c, col=column: c[col] / 1e3)
+        rows.append((f"Round trip added by the background load, 1 connection: {pct}", "Added (µs, lower is better)",
+                     "{:.1f}", {m: (busy[m] - plain[m]).dropna() for m in busy}))
+    for conns in args:
+        label = "connection" if conns == 1 else "connections"
+        rows.append((f"CPU of the loop and its helper threads with {load}, {conns} {label}",
+                     "CPU (% of one core, lower is better)", "{:.0f}",
+                     _per_model(df, "Mixed", "Tcp", conns, lambda c: (c["cpu_loop"] + c["cpu_aux"]) * 100)))
+    rows.append((f"Background posts run, {args[-1]} connections", "Posts per second (10 000 requested)", "{:.0f}",
+                 _per_model(df, "Mixed", "Tcp", args[-1], lambda c: c["bg_posts"])))
+    rows.append((f"Background timer expiries, {args[-1]} connections", "Expiries per second (1 000 at most)", "{:.0f}",
+                 _per_model(df, "Mixed", "Tcp", args[-1], lambda c: c["bg_timers"])))
+    _figure(rows, "I/O Benchmark: Mixed load", output_dir / "mixed.png")
 
 
 def plot_idle(runs: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> None:
@@ -263,6 +338,59 @@ def plot_idle(runs: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> No
         rows.append(("Loop wakeups, no activity", "Context switches per second (lower is better)",
                      "{:.0f}", _per_model(cpu, "Idle", "Loop", window, lambda c: c["ctxsw_rate"])))
     _figure(rows, "I/O Benchmark: Idle loop", output_dir / "idle.png")
+
+
+def plot_churn(df: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> None:
+    rows = []
+    churn = df[(df["scenario"] == "Churn") & (df["variant"] == "Tcp")]
+    args = sorted(churn["arg"].unique())
+    for conns in args:
+        rows.append((f"Short-lived TCP connections, {conns} in flight: accept, echo, close",
+                     "Connections (k/s, higher is better)", "{:.1f}",
+                     _per_model(df, "Churn", "Tcp", conns, lambda c: c["items"] / 1e3)))
+    if args:
+        for column, pct in [("lat_p50", "p50"), ("lat_p99", "p99")]:
+            rows.append((f"Connection lifetime seen by the client, one in flight: {pct}", "Latency (µs, lower is better)",
+                         "{:.1f}", _per_model(latency, "Churn", "Tcp", args[0], lambda c, col=column: c[col] / 1e3)))
+    for conns in args:
+        rows.append((f"CPU of the loop and its helper threads per connection, {conns} in flight",
+                     "CPU (µs per connection, lower is better)", "{:.1f}",
+                     _per_model(df, "Churn", "Tcp", conns,
+                                lambda c: (c["cpu_loop"] + c["cpu_aux"]) / c["items"].where(c["items"] > 0) * 1e6)))
+    if args:
+        rows.append((f"Heap allocations per connection, {args[-1]} in flight", "Allocations (lower is better)", "{:.2f}",
+                     _per_model(df, "Churn", "Tcp", args[-1], lambda c: c["allocs"])))
+    _figure(rows, "I/O Benchmark: Connection churn", output_dir / "churn.png")
+
+
+def plot_timers(df: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> None:
+    rows = []
+    delays = latency[(latency["scenario"] == "Timer") & (latency["variant"] == "Delay")]
+    for delay in sorted(delays["arg"].unique()):
+        for column, pct in [("lat_p50", "p50"), ("lat_p99", "p99")]:
+            rows.append((f"Lateness of a {delay / 1000:g} ms timer on a quiet loop: {pct}", "Lateness (µs, lower is better)",
+                         "{:.1f}", _per_model(latency, "Timer", "Delay", delay,
+                                              lambda c, col=column, d=delay: c[col] / 1e3 - d)))
+    for delay in sorted(df[(df["scenario"] == "Timer") & (df["variant"] == "Delay")]["arg"].unique()):
+        rows.append((f"CPU of the loop and its helper threads while a {delay / 1000:g} ms timer runs",
+                     "CPU (% of one core, lower is better)", "{:.0f}",
+                     _per_model(df, "Timer", "Delay", delay, lambda c: (c["cpu_loop"] + c["cpu_aux"]) * 100)))
+    timers = df[df["scenario"] == "Timer"]
+    for count in sorted(timers[timers["variant"] == "Cancel"]["arg"].unique()):
+        rows.append((f"Arm then cancel, {count} timers per round", "Pairs (M/s, higher is better)", "{:.1f}",
+                     _per_model(df, "Timer", "Cancel", count, lambda c: c["items"] / 1e6)))
+        rows.append((f"Heap allocations per arm and cancel", "Allocations (lower is better)", "{:.2f}",
+                     _per_model(df, "Timer", "Cancel", count, lambda c: c["allocs"])))
+    for conns in sorted(timers[timers["variant"] == "Rearm"]["arg"].unique()):
+        rows.append((f"TCP ping-pong, {conns} connections, idle timeout re-armed by every message",
+                     "Round trips (k/s, higher is better)", "{:.0f}",
+                     _per_model(df, "Timer", "Rearm", conns, lambda c: c["items"] / 1e3)))
+        plain = _per_model(df, "PingPong", "Tcp", conns, lambda c: c["items"])
+        rearm = _per_model(df, "Timer", "Rearm", conns, lambda c: c["items"])
+        loss = {m: ((plain[m] - rearm[m]) / plain[m] * 100).dropna() for m in rearm}
+        rows.append((f"Throughput lost to the re-arm, against the plain TCP ping-pong", "Loss (%, lower is better)",
+                     "{:.1f}", loss))
+    _figure(rows, "I/O Benchmark: Timers", output_dir / "timers.png")
 
 
 def plot_resources(df: pd.DataFrame, output_dir: Path) -> None:
@@ -315,7 +443,11 @@ def main() -> None:
     plot_pingpong(df, output_dir)
     plot_latency(latency, output_dir)
     plot_pump(df, output_dir)
+    plot_churn(df, latency, output_dir)
+    plot_disk(df, latency, output_dir)
     plot_post(df, output_dir)
+    plot_timers(df, latency, output_dir)
+    plot_mixed(df, latency, output_dir)
     plot_idle(runs, latency, output_dir)
     plot_resources(df, output_dir)
 

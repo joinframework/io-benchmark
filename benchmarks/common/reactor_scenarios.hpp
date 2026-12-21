@@ -27,10 +27,13 @@
 
 // bench.
 #include <common/scenarios.hpp>
+#include <common/net.hpp>
 
 // C++.
 #include <algorithm>
 #include <cstdint>
+#include <cerrno>
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -144,11 +147,14 @@ namespace bench
              * @param conns number of connections.
              * @param size message size.
              * @param samples latency samples to reserve.
+             * @param timeout idle timeout re-armed by every message, zero for none.
              */
-            PingPong (Proto proto, int conns, size_t size, size_t samples)
+            PingPong (Proto proto, int conns, size_t size, size_t samples,
+                      std::chrono::nanoseconds timeout = std::chrono::nanoseconds::zero ())
             : _client (proto, conns, size, samples)
             , _size (size)
             , _servers (_client.conns ())
+            , _timeout (timeout)
             {
                 for (size_t i = 0; i < _servers.size (); ++i)
                 {
@@ -206,6 +212,11 @@ namespace bench
                     for (Server& server : _servers)
                     {
                         server.watch = _adapter->watch (server.fd, true, false, &PingPong::onReady, &server);
+                        if (_timeout.count ())
+                        {
+                            server.timer = _adapter->timer (&PingPong::onTimeout, &server);
+                            _adapter->arm (server.timer, _timeout);
+                        }
                     }
                 });
             }
@@ -245,6 +256,7 @@ namespace bench
                 PingPong* self = nullptr;                 /**< owning scenario. */
                 int fd = -1;                              /**< server socket. */
                 typename Adapter::Watch* watch = nullptr; /**< adapter watch. */
+                typename Adapter::Timer* timer = nullptr; /**< idle timeout. */
                 std::unique_ptr<char[]> buf;              /**< echo buffer. */
             };
 
@@ -266,8 +278,21 @@ namespace bench
                     return;
                 }
                 checkIo (syscallResult (n), "server read");
+                if (server.timer)
+                {
+                    server.self->_adapter->arm (server.timer, server.self->_timeout);
+                }
                 checkFull (syscallResult (::send (server.fd, server.buf.get (), static_cast<size_t> (n), MSG_NOSIGNAL)),
                            static_cast<size_t> (n), "server write");
+            }
+
+            /**
+             * @brief abort on an idle timeout.
+             * @param ctx server.
+             */
+            static void onTimeout ([[maybe_unused]] void* ctx)
+            {
+                fatal ("idle timeout", ETIMEDOUT);
             }
 
             /// echo client.
@@ -278,6 +303,9 @@ namespace bench
 
             /// echo servers.
             std::vector<Server> _servers;
+
+            /// idle timeout re-armed by every message, zero for none.
+            std::chrono::nanoseconds _timeout;
 
             /// event loop adapter.
             Adapter* _adapter = nullptr;
@@ -468,6 +496,208 @@ namespace bench
 
             /// completion flag.
             Done _done;
+        };
+
+        /**
+         * @brief reactor short-lived connection scenario.
+         */
+        template <typename Adapter>
+        class Churn final
+        {
+        public:
+            /**
+             * @brief create instance.
+             * @param conns connections in flight.
+             * @param size message size.
+             * @param samples latency samples to reserve.
+             */
+            Churn (int conns, size_t size, size_t samples)
+            : _listener (tcpListener ())
+            , _client (details::localAddress (_listener), conns, size, samples)
+            , _servers (_client.conns ())
+            , _size (size)
+            {
+                for (Server& server : _servers)
+                {
+                    server.self = this;
+                    server.buf = makeBuffer (size, 0);
+                    release (&server);
+                }
+            }
+
+            /**
+             * @brief copy constructor.
+             * @param other other object to copy.
+             */
+            Churn (const Churn& other) = delete;
+
+            /**
+             * @brief copy assignment operator.
+             * @param other other object to copy.
+             * @return current object.
+             */
+            Churn& operator= (const Churn& other) = delete;
+
+            /**
+             * @brief move constructor.
+             * @param other other object to move.
+             */
+            Churn (Churn&& other) = delete;
+
+            /**
+             * @brief move assignment operator.
+             * @param other other object to move.
+             * @return current object.
+             */
+            Churn& operator= (Churn&& other) = delete;
+
+            /**
+             * @brief destroy instance.
+             */
+            ~Churn ()
+            {
+                close (_listener);
+            }
+
+            /**
+             * @brief watch the listening socket.
+             * @param adapter event loop adapter.
+             */
+            void setup (Adapter& adapter)
+            {
+                _adapter = &adapter;
+                runOnLoop (adapter, [this] {
+                    _adapter->watch (_listener, true, false, &Churn::onAccept, this);
+                });
+            }
+
+            /**
+             * @brief run connections.
+             * @param perConn connections per client slot.
+             */
+            void run (uint64_t perConn)
+            {
+                _client.run (perConn);
+            }
+
+            /**
+             * @brief forget the recorded latencies.
+             */
+            void clearLatencies () noexcept
+            {
+                _client.clearLatencies ();
+            }
+
+            /**
+             * @brief get the recorded latencies.
+             * @return connection latencies in nanoseconds.
+             */
+            std::vector<uint32_t>& latencies () noexcept
+            {
+                return _client.latencies ();
+            }
+
+        private:
+            /**
+             * @brief accepted connection.
+             */
+            struct Server
+            {
+                Churn* self = nullptr;                    /**< owning scenario. */
+                int fd = -1;                              /**< server socket. */
+                typename Adapter::Watch* watch = nullptr; /**< adapter watch. */
+                std::unique_ptr<char[]> buf;              /**< echo buffer. */
+                Server* next = nullptr;                   /**< next free connection. */
+            };
+
+            /**
+             * @brief take a free connection.
+             * @return free connection.
+             */
+            Server* acquire ()
+            {
+                Server* server = _free;
+                if (server == nullptr)
+                {
+                    fatal ("server connections", ENOBUFS);
+                }
+                _free = server->next;
+                return server;
+            }
+
+            /**
+             * @brief give a connection back.
+             * @param server connection.
+             */
+            void release (Server* server) noexcept
+            {
+                server->next = _free;
+                _free = server;
+            }
+
+            /**
+             * @brief accept every pending connection.
+             * @param ctx scenario.
+             * @param events ready events.
+             */
+            static void onAccept (void* ctx, [[maybe_unused]] Ready events)
+            {
+                auto& self = *static_cast<Churn*> (ctx);
+                for (;;)
+                {
+                    int fd = ::accept4 (self._listener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                    if (wouldBlock (fd))
+                    {
+                        return;
+                    }
+                    if (fd == -1)
+                    {
+                        fatal ("accept4");
+                    }
+                    Server* server = self.acquire ();
+                    server->fd = fd;
+                    server->watch = self._adapter->watch (fd, true, false, &Churn::onReady, server);
+                }
+            }
+
+            /**
+             * @brief echo the message, then close the connection.
+             * @param ctx connection.
+             * @param events ready events.
+             */
+            static void onReady (void* ctx, [[maybe_unused]] Ready events)
+            {
+                auto& server = *static_cast<Server*> (ctx);
+                ssize_t n = ::recv (server.fd, server.buf.get (), server.self->_size, 0);
+                if (wouldBlock (n))
+                {
+                    return;
+                }
+                checkFull (syscallResult (n), server.self->_size, "server read");
+                checkFull (syscallResult (::send (server.fd, server.buf.get (), static_cast<size_t> (n), MSG_NOSIGNAL)),
+                           static_cast<size_t> (n), "server write");
+                server.self->_adapter->unwatch (server.watch);
+                close (server.fd);
+                server.self->release (&server);
+            }
+
+            /// listening socket.
+            int _listener;
+
+            /// connecting client.
+            ChurnClient _client;
+
+            /// connections.
+            std::vector<Server> _servers;
+
+            /// free connections.
+            Server* _free = nullptr;
+
+            /// message size.
+            size_t _size;
+
+            /// event loop adapter.
+            Adapter* _adapter = nullptr;
         };
     }
 }

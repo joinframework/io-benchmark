@@ -36,6 +36,7 @@
 #include <memory>
 #include <vector>
 #include <cerrno>
+#include <chrono>
 
 namespace bench
 {
@@ -58,6 +59,17 @@ namespace bench
             int fd = -1;                /**< watched descriptor. */
             int events = 0;             /**< watched libev events. */
             ReadyCallback cb = nullptr; /**< readiness callback. */
+            void* ctx = nullptr;        /**< callback context. */
+            Watch* next = nullptr;      /**< next free watch. */
+        };
+
+        /**
+         * @brief timer.
+         */
+        struct Timer
+        {
+            ev_timer timer{};           /**< libev timer. */
+            TimerCallback cb = nullptr; /**< expiry callback. */
             void* ctx = nullptr;        /**< callback context. */
         };
 
@@ -123,6 +135,11 @@ namespace bench
                 ev_io_stop (_loop, &watch->io);
             }
             _watches.clear ();
+            for (auto& timer : _timers)
+            {
+                ev_timer_stop (_loop, &timer->timer);
+            }
+            _timers.clear ();
             ev_async_stop (_loop, &_async);
             ev_loop_destroy (_loop);
         }
@@ -159,15 +176,23 @@ namespace bench
          */
         Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
         {
-            auto watch = std::make_unique<Watch> ();
+            Watch* watch = _free;
+            if (watch != nullptr)
+            {
+                _free = watch->next;
+            }
+            else
+            {
+                _watches.push_back (std::make_unique<Watch> ());
+                watch = _watches.back ().get ();
+            }
             watch->fd = fd;
             watch->cb = cb;
             watch->ctx = ctx;
             ev_io_init (&watch->io, &LibevReactorBase::onIo, fd, 0);
-            watch->io.data = watch.get ();
-            _watches.push_back (std::move (watch));
-            want (_watches.back ().get (), read, write);
-            return _watches.back ().get ();
+            watch->io.data = watch;
+            want (watch, read, write);
+            return watch;
         }
 
         /**
@@ -192,6 +217,54 @@ namespace bench
             watch->events = events;
         }
 
+        /**
+         * @brief stop watching a descriptor, closed by the scenario afterwards.
+         * @param watch watch.
+         */
+        void unwatch (Watch* watch)
+        {
+            want (watch, false, false);
+            watch->next = _free;
+            _free = watch;
+        }
+
+        /**
+         * @brief create a timer.
+         * @param cb expiry callback.
+         * @param ctx callback context.
+         * @return timer.
+         */
+        Timer* timer (TimerCallback cb, void* ctx)
+        {
+            auto timer = std::make_unique<Timer> ();
+            timer->cb = cb;
+            timer->ctx = ctx;
+            ev_init (&timer->timer, &LibevReactorBase::onTimer);
+            timer->timer.data = timer.get ();
+            _timers.push_back (std::move (timer));
+            return _timers.back ().get ();
+        }
+
+        /**
+         * @brief arm a timer, replacing its pending expiry.
+         * @param timer timer.
+         * @param delay delay before expiry.
+         */
+        void arm (Timer* timer, std::chrono::nanoseconds delay)
+        {
+            timer->timer.repeat = std::chrono::duration<ev_tstamp> (delay).count ();
+            ev_timer_again (_loop, &timer->timer);
+        }
+
+        /**
+         * @brief cancel a timer.
+         * @param timer timer.
+         */
+        void cancel (Timer* timer)
+        {
+            ev_timer_stop (_loop, &timer->timer);
+        }
+
     private:
         /**
          * @brief drain the task queue.
@@ -202,6 +275,19 @@ namespace bench
         static void onAsync ([[maybe_unused]] struct ev_loop* loop, ev_async* w, [[maybe_unused]] int revents)
         {
             static_cast<LibevReactorBase*> (w->data)->_queue.drain ();
+        }
+
+        /**
+         * @brief report a timer expiry.
+         * @param loop libev loop.
+         * @param w timer watcher.
+         * @param revents libev events.
+         */
+        static void onTimer (struct ev_loop* loop, ev_timer* w, [[maybe_unused]] int revents)
+        {
+            auto* timer = static_cast<Timer*> (w->data);
+            ev_timer_stop (loop, w);
+            timer->cb (timer->ctx);
         }
 
         /**
@@ -236,6 +322,12 @@ namespace bench
 
         /// watches.
         std::vector<std::unique_ptr<Watch>> _watches;
+
+        /// free watches.
+        Watch* _free = nullptr;
+
+        /// timers.
+        std::vector<std::unique_ptr<Timer>> _timers;
 
         /// loop thread.
         LoopThread _thread;

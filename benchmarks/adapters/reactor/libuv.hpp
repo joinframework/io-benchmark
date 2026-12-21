@@ -33,8 +33,10 @@
 #include <uv.h>
 
 // C++.
+#include <cstdint>
 #include <memory>
 #include <vector>
+#include <chrono>
 
 namespace bench
 {
@@ -46,6 +48,9 @@ namespace bench
     public:
         /// library and backend.
         static constexpr const char* name = "libuv/epoll";
+
+        /// finest timer delay: libuv timers take milliseconds.
+        static constexpr std::chrono::nanoseconds timerResolution = std::chrono::milliseconds (1);
 
         /// posted task.
         using Task = QueuedTask;
@@ -60,6 +65,17 @@ namespace bench
             ReadyCallback cb = nullptr;           /**< readiness callback. */
             void* ctx = nullptr;                  /**< callback context. */
             LibuvReactorAdapter* owner = nullptr; /**< owning adapter. */
+            Watch* next = nullptr;                /**< next free watch. */
+        };
+
+        /**
+         * @brief timer.
+         */
+        struct Timer
+        {
+            uv_timer_t timer{};         /**< libuv timer handle. */
+            TimerCallback cb = nullptr; /**< expiry callback. */
+            void* ctx = nullptr;        /**< callback context. */
         };
 
         /**
@@ -125,6 +141,7 @@ namespace bench
             post (stop);
             _thread.join ();
             _watches.clear ();
+            _timers.clear ();
             uv_loop_close (&_loop);
         }
 
@@ -160,15 +177,33 @@ namespace bench
          */
         Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
         {
-            auto watch = std::make_unique<Watch> ();
+            Watch* watch = _free;
+            if (watch != nullptr)
+            {
+                _free = watch->next;
+            }
+            else
+            {
+                _watches.push_back (std::make_unique<Watch> ());
+                watch = _watches.back ().get ();
+            }
             watch->cb = cb;
             watch->ctx = ctx;
             watch->owner = this;
+            watch->events = 0;
             check (uv_poll_init_socket (&_loop, &watch->poll, fd), "uv_poll_init_socket");
-            watch->poll.data = watch.get ();
-            _watches.push_back (std::move (watch));
-            want (_watches.back ().get (), read, write);
-            return _watches.back ().get ();
+            watch->poll.data = watch;
+            want (watch, read, write);
+            return watch;
+        }
+
+        /**
+         * @brief stop watching a descriptor, closed by the scenario afterwards.
+         * @param watch watch.
+         */
+        void unwatch (Watch* watch)
+        {
+            uv_close (reinterpret_cast<uv_handle_t*> (&watch->poll), &LibuvReactorAdapter::onClosed);
         }
 
         /**
@@ -195,6 +230,45 @@ namespace bench
             watch->events = events;
         }
 
+        /**
+         * @brief create a timer.
+         * @param cb expiry callback.
+         * @param ctx callback context.
+         * @return timer.
+         */
+        Timer* timer (TimerCallback cb, void* ctx)
+        {
+            auto timer = std::make_unique<Timer> ();
+            timer->cb = cb;
+            timer->ctx = ctx;
+            check (uv_timer_init (&_loop, &timer->timer), "uv_timer_init");
+            timer->timer.data = timer.get ();
+            _timers.push_back (std::move (timer));
+            return _timers.back ().get ();
+        }
+
+        /**
+         * @brief arm a timer, replacing its pending expiry.
+         * @param timer timer.
+         * @param delay delay before expiry.
+         */
+        void arm (Timer* timer, std::chrono::nanoseconds delay)
+        {
+            const auto ms = std::chrono::ceil<std::chrono::milliseconds> (delay);
+            check (
+                uv_timer_start (&timer->timer, &LibuvReactorAdapter::onTimer, static_cast<uint64_t> (ms.count ()), 0),
+                "uv_timer_start");
+        }
+
+        /**
+         * @brief cancel a timer.
+         * @param timer timer.
+         */
+        void cancel (Timer* timer)
+        {
+            check (uv_timer_stop (&timer->timer), "uv_timer_stop");
+        }
+
     private:
         /**
          * @brief abort on a libuv error.
@@ -207,6 +281,27 @@ namespace bench
             {
                 fatal (what, -result);
             }
+        }
+
+        /**
+         * @brief recycle a closed watch.
+         * @param handle poll handle.
+         */
+        static void onClosed (uv_handle_t* handle)
+        {
+            auto* watch = static_cast<Watch*> (handle->data);
+            watch->next = watch->owner->_free;
+            watch->owner->_free = watch;
+        }
+
+        /**
+         * @brief report a timer expiry.
+         * @param handle timer handle.
+         */
+        static void onTimer (uv_timer_t* handle)
+        {
+            auto* timer = static_cast<Timer*> (handle->data);
+            timer->cb (timer->ctx);
         }
 
         /**
@@ -257,6 +352,12 @@ namespace bench
 
         /// watches.
         std::vector<std::unique_ptr<Watch>> _watches;
+
+        /// free watches.
+        Watch* _free = nullptr;
+
+        /// timers.
+        std::vector<std::unique_ptr<Timer>> _timers;
 
         /// loop thread.
         LoopThread _thread;
