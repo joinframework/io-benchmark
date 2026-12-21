@@ -31,12 +31,16 @@
 // Libraries.
 #include <join/async_datagram_socket.hpp>
 #include <join/async_stream_socket.hpp>
+#include <join/async_acceptor.hpp>
+#include <join/async_file.hpp>
 #include <join/proactor.hpp>
 #include <join/protocol.hpp>
 #include <join/clock.hpp>
 
 // C++.
+#include <optional>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -46,6 +50,23 @@
 
 namespace bench
 {
+    /**
+     * @brief Join process initialization.
+     */
+    struct JoinInit
+    {
+        /**
+         * @brief create instance.
+         */
+        JoinInit () noexcept
+        {
+            join::Rdtsc::calibrate ();
+        }
+    };
+
+    /// cycle counter calibrated once, at process start.
+    inline const JoinInit joinInit;
+
     /**
      * @brief Join proactor adapter base.
      */
@@ -58,6 +79,12 @@ namespace bench
 
         /// UDP socket.
         using UdpSocket = join::BasicAsyncDatagramSocket<join::Udp, Proactor>;
+
+        /// TCP acceptor.
+        using Acceptor = join::BasicAsyncStreamAcceptor<join::Tcp, Proactor>;
+
+        /// regular file.
+        using AsyncFile = join::BasicAsyncFile<Proactor>;
 
         /**
          * @brief posted task.
@@ -73,14 +100,47 @@ namespace bench
          */
         struct Stream
         {
+            JoinAdapterBase* owner = nullptr;                     /**< owning adapter. */
+            Proto proto;                                          /**< transport. */
+            std::unique_ptr<join::Tcp::AsyncAllocator> allocator; /**< operations storage of accepted sockets. */
+            std::optional<TcpSocket> tcp;                         /**< TCP socket. */
+            std::unique_ptr<UdpSocket> udp;                       /**< UDP socket. */
+            IoCallback rcb = nullptr;                             /**< read callback. */
+            void* rctx = nullptr;                                 /**< read callback context. */
+            IoCallback wcb = nullptr;                             /**< write callback. */
+            void* wctx = nullptr;                                 /**< write callback context. */
+            Stream* next = nullptr;                               /**< next free stream. */
+        };
+
+        /**
+         * @brief adopted regular file.
+         */
+        struct File
+        {
             JoinAdapterBase* owner = nullptr; /**< owning adapter. */
-            Proto proto;                      /**< transport. */
-            std::unique_ptr<TcpSocket> tcp;   /**< TCP socket. */
-            std::unique_ptr<UdpSocket> udp;   /**< UDP socket. */
-            IoCallback rcb = nullptr;         /**< read callback. */
-            void* rctx = nullptr;             /**< read callback context. */
-            IoCallback wcb = nullptr;         /**< write callback. */
-            void* wctx = nullptr;             /**< write callback context. */
+            std::unique_ptr<AsyncFile> file;  /**< Join file. */
+            IoCallback cb = nullptr;          /**< read callback. */
+            void* ctx = nullptr;              /**< read callback context. */
+        };
+
+        /**
+         * @brief adopted listening socket.
+         */
+        struct Listener
+        {
+            std::optional<Acceptor> acceptor;    /**< Join acceptor. */
+            AcceptCallback<Stream> cb = nullptr; /**< accept callback. */
+            void* ctx = nullptr;                 /**< callback context. */
+        };
+
+        /**
+         * @brief timer.
+         */
+        struct Timer
+        {
+            int id = -1;                /**< wheel timer handle. */
+            TimerCallback cb = nullptr; /**< expiry callback. */
+            void* ctx = nullptr;        /**< callback context. */
         };
 
         /**
@@ -88,7 +148,6 @@ namespace bench
          */
         JoinAdapterBase ()
         {
-            join::Rdtsc::calibrate ();
             _thread.start ([this] {
                 _proactor.run ();
             });
@@ -132,6 +191,9 @@ namespace bench
             _stopping.store (true, std::memory_order_relaxed);
             _proactor.stop (true);
             _thread.join ();
+            _timers.clear ();
+            _listeners.clear ();
+            _files.clear ();
             _streams.clear ();
         }
 
@@ -185,11 +247,11 @@ namespace bench
             if (proto == Proto::Tcp)
             {
                 join::Tcp::Socket sock (fd, join::Tcp::Endpoint (reinterpret_cast<sockaddr*> (&remote), remoteLen));
-                stream->tcp = std::make_unique<TcpSocket> (std::move (sock), _proactor);
+                stream->tcp.emplace (std::move (sock), _proactor);
             }
             else
             {
-                close (fd);
+                ::close (fd);
                 stream->udp = std::make_unique<UdpSocket> (_proactor);
                 if (stream->udp->open (join::Udp::v4 ()) == -1 ||
                     stream->udp->bind (join::Udp::Endpoint (reinterpret_cast<sockaddr*> (&local), localLen)) == -1 ||
@@ -268,6 +330,172 @@ namespace bench
             }
         }
 
+        /**
+         * @brief adopt a regular file.
+         * @param fd file descriptor, closed by the adapter.
+         * @return file.
+         */
+        File* file (int fd)
+        {
+            auto file = std::make_unique<File> ();
+            file->owner = this;
+            file->file = std::make_unique<AsyncFile> (fd, _proactor);
+            _files.push_back (std::move (file));
+            return _files.back ().get ();
+        }
+
+        /**
+         * @brief read a file at an offset.
+         * @param f file.
+         * @param data destination buffer.
+         * @param size bytes to read.
+         * @param offset file offset.
+         * @param cb read callback.
+         * @param ctx callback context.
+         */
+        void read (File* f, char* data, size_t size, uint64_t offset, IoCallback cb, void* ctx)
+        {
+            f->cb = cb;
+            f->ctx = ctx;
+            auto handler = [f] (const std::error_code& ec, size_t n) {
+                if (JOIN_UNLIKELY (f->owner->_stopping.load (std::memory_order_relaxed)))
+                {
+                    return;
+                }
+                f->cb (f->ctx, ec ? -static_cast<ssize_t> (ec.value ()) : static_cast<ssize_t> (n));
+            };
+            if (f->file->asyncRead (handler, data, size, offset, false) == -1)
+            {
+                fatal ("join asyncRead", join::lastError.value ());
+            }
+        }
+
+        /**
+         * @brief adopt a listening socket.
+         * @param fd listening socket, closed by the adapter.
+         * @return listener.
+         */
+        Listener* listen (int fd)
+        {
+            sockaddr_storage local{};
+            socklen_t localLen = sizeof (local);
+            if (getsockname (fd, reinterpret_cast<sockaddr*> (&local), &localLen) == -1)
+            {
+                fatal ("getsockname");
+            }
+            ::close (fd);
+            auto listener = std::make_unique<Listener> ();
+            listener->acceptor.emplace (_proactor);
+            if (listener->acceptor->create (join::Tcp::Endpoint (reinterpret_cast<sockaddr*> (&local), localLen)) == -1)
+            {
+                fatal ("join acceptor", join::lastError.value ());
+            }
+            _listeners.push_back (std::move (listener));
+            return _listeners.back ().get ();
+        }
+
+        /**
+         * @brief accept one connection.
+         * @param listener listener.
+         * @param cb accept callback.
+         * @param ctx callback context.
+         */
+        void accept (Listener* listener, AcceptCallback<Stream> cb, void* ctx)
+        {
+            listener->cb = cb;
+            listener->ctx = ctx;
+            auto handler = [this, listener] (join::Tcp::Socket&& sock, const std::error_code& ec, bool) {
+                if (JOIN_UNLIKELY (_stopping.load (std::memory_order_relaxed)))
+                {
+                    return;
+                }
+                if (ec)
+                {
+                    listener->cb (listener->ctx, nullptr, -ec.value ());
+                    return;
+                }
+                Stream* stream = _free;
+                if (stream != nullptr)
+                {
+                    _free = stream->next;
+                }
+                else
+                {
+                    _streams.push_back (std::make_unique<Stream> ());
+                    stream = _streams.back ().get ();
+                }
+                if (!stream->allocator)
+                {
+                    stream->allocator = std::make_unique<join::Tcp::AsyncAllocator> ();
+                }
+                stream->owner = this;
+                stream->proto = Proto::Tcp;
+                stream->tcp.emplace (std::move (sock), *stream->allocator, _proactor);
+                listener->cb (listener->ctx, stream, 0);
+            };
+            if (listener->acceptor->asyncAccept (handler, SOCK_NONBLOCK | SOCK_CLOEXEC, false) == -1)
+            {
+                fatal ("join asyncAccept", join::lastError.value ());
+            }
+        }
+
+        /**
+         * @brief close an accepted stream.
+         * @param s stream.
+         */
+        void close (Stream* s)
+        {
+            s->tcp.reset ();
+            s->next = _free;
+            _free = s;
+        }
+
+        /**
+         * @brief create a timer.
+         * @param cb expiry callback.
+         * @param ctx callback context.
+         * @return timer.
+         */
+        Timer* timer (TimerCallback cb, void* ctx)
+        {
+            auto timer = std::make_unique<Timer> ();
+            timer->cb = cb;
+            timer->ctx = ctx;
+            _timers.push_back (std::move (timer));
+            return _timers.back ().get ();
+        }
+
+        /**
+         * @brief arm a timer, replacing its pending expiry.
+         * @param timer timer.
+         * @param delay delay before expiry.
+         */
+        void arm (Timer* timer, std::chrono::nanoseconds delay)
+        {
+            cancel (timer);
+            timer->id = _proactor.wheel ().setOneShot (delay, [timer] () {
+                timer->id = -1;
+                timer->cb (timer->ctx);
+            });
+            if (timer->id == -1)
+            {
+                fatal ("join wheel", join::lastError.value ());
+            }
+        }
+
+        /**
+         * @brief cancel a timer.
+         * @param timer timer.
+         */
+        void cancel (Timer* timer)
+        {
+            if (timer->id != -1)
+            {
+                _proactor.wheel ().cancel (timer->id);
+                timer->id = -1;
+            }
+        }
+
     private:
         /// event loop.
         Proactor _proactor;
@@ -277,6 +505,18 @@ namespace bench
 
         /// adopted sockets.
         std::vector<std::unique_ptr<Stream>> _streams;
+
+        /// timers.
+        std::vector<std::unique_ptr<Timer>> _timers;
+
+        /// listeners.
+        std::vector<std::unique_ptr<Listener>> _listeners;
+
+        /// files.
+        std::vector<std::unique_ptr<File>> _files;
+
+        /// free streams.
+        Stream* _free = nullptr;
 
         /// loop thread.
         LoopThread _thread;

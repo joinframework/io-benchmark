@@ -38,6 +38,10 @@
 #include <memory>
 #include <vector>
 #include <cerrno>
+#include <chrono>
+
+// C.
+#include <sys/time.h>
 
 namespace bench
 {
@@ -66,6 +70,17 @@ namespace bench
             int fd = -1;                /**< watched descriptor. */
             short events = 0;           /**< watched libevent events. */
             ReadyCallback cb = nullptr; /**< readiness callback. */
+            void* ctx = nullptr;        /**< callback context. */
+            Watch* next = nullptr;      /**< next free watch. */
+        };
+
+        /**
+         * @brief timer.
+         */
+        struct Timer
+        {
+            event ev{};                 /**< timer event. */
+            TimerCallback cb = nullptr; /**< expiry callback. */
             void* ctx = nullptr;        /**< callback context. */
         };
 
@@ -138,6 +153,11 @@ namespace bench
                 event_free (watch->ev);
             }
             _watches.clear ();
+            for (auto& timer : _timers)
+            {
+                event_del (&timer->ev);
+            }
+            _timers.clear ();
             event_base_free (_base);
         }
 
@@ -177,14 +197,22 @@ namespace bench
          */
         Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
         {
-            auto watch = std::make_unique<Watch> ();
+            Watch* watch = _free;
+            if (watch != nullptr)
+            {
+                _free = watch->next;
+            }
+            else
+            {
+                _watches.push_back (std::make_unique<Watch> ());
+                watch = _watches.back ().get ();
+                watch->ev = event_new (_base, fd, EV_PERSIST, &LibeventReactorBase::onEvent, watch);
+            }
             watch->fd = fd;
             watch->cb = cb;
             watch->ctx = ctx;
-            watch->ev = event_new (_base, fd, EV_PERSIST, &LibeventReactorBase::onEvent, watch.get ());
-            _watches.push_back (std::move (watch));
-            want (_watches.back ().get (), read, write);
-            return _watches.back ().get ();
+            want (watch, read, write);
+            return watch;
         }
 
         /**
@@ -209,7 +237,73 @@ namespace bench
             watch->events = events;
         }
 
+        /**
+         * @brief stop watching a descriptor, closed by the scenario afterwards.
+         * @param watch watch.
+         */
+        void unwatch (Watch* watch)
+        {
+            want (watch, false, false);
+            watch->next = _free;
+            _free = watch;
+        }
+
+        /**
+         * @brief create a timer.
+         * @param cb expiry callback.
+         * @param ctx callback context.
+         * @return timer.
+         */
+        Timer* timer (TimerCallback cb, void* ctx)
+        {
+            auto timer = std::make_unique<Timer> ();
+            timer->cb = cb;
+            timer->ctx = ctx;
+            event_assign (&timer->ev, _base, -1, 0, &LibeventReactorBase::onTimer, timer.get ());
+            _timers.push_back (std::move (timer));
+            return _timers.back ().get ();
+        }
+
+        /**
+         * @brief arm a timer, replacing its pending expiry.
+         * @param timer timer.
+         * @param delay delay before expiry.
+         */
+        void arm (Timer* timer, std::chrono::nanoseconds delay)
+        {
+            const auto sec = std::chrono::duration_cast<std::chrono::seconds> (delay);
+            timeval tv{};
+            tv.tv_sec = static_cast<time_t> (sec.count ());
+            tv.tv_usec =
+                static_cast<suseconds_t> (std::chrono::duration_cast<std::chrono::microseconds> (delay - sec).count ());
+            if (event_add (&timer->ev, &tv) == -1)
+            {
+                fatal ("event_add", EINVAL);
+            }
+        }
+
+        /**
+         * @brief cancel a timer.
+         * @param timer timer.
+         */
+        void cancel (Timer* timer)
+        {
+            event_del (&timer->ev);
+        }
+
     private:
+        /**
+         * @brief report a timer expiry.
+         * @param fd descriptor.
+         * @param what libevent events.
+         * @param arg timer.
+         */
+        static void onTimer ([[maybe_unused]] evutil_socket_t fd, [[maybe_unused]] short what, void* arg)
+        {
+            auto* timer = static_cast<Timer*> (arg);
+            timer->cb (timer->ctx);
+        }
+
         /**
          * @brief run a posted task.
          * @param fd descriptor.
@@ -248,6 +342,12 @@ namespace bench
 
         /// watches.
         std::vector<std::unique_ptr<Watch>> _watches;
+
+        /// free watches.
+        Watch* _free = nullptr;
+
+        /// timers.
+        std::vector<std::unique_ptr<Timer>> _timers;
 
         /// loop thread.
         LoopThread _thread;

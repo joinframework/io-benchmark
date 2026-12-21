@@ -94,6 +94,15 @@ namespace bench
     }
 
     /**
+     * @brief get the CPU of the background poster thread.
+     * @return POSTER_CPU, default 7.
+     */
+    inline int posterCpu ()
+    {
+        return envCpu ("POSTER_CPU", 7);
+    }
+
+    /**
      * @brief pin the calling thread.
      * @param cpu CPU, ignored if negative.
      */

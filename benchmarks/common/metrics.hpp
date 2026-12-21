@@ -364,8 +364,8 @@ namespace bench
         std::string name = state.name ();
         std::replace (name.begin (), name.end (), '/', '_');
         char path[512];
-        std::snprintf (path, sizeof (path), "%s/%s_%lld.%d.u32", dir, name.c_str (),
-                       static_cast<long long> (state.range (0)), getpid ());
+        std::snprintf (path, sizeof (path), "%s/%s_%lld.u32", dir, name.c_str (),
+                       static_cast<long long> (state.range (0)));
         FILE* f = std::fopen (path, "wb");
         if (!f || std::fwrite (samples.data (), sizeof (uint32_t), samples.size (), f) != samples.size ())
         {

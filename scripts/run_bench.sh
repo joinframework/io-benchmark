@@ -7,9 +7,10 @@ BUILD_DIR="${1:-$PROJECT_DIR/build}"
 RESULTS_DIR="$PROJECT_DIR/results"
 PLOTS_DIR="$PROJECT_DIR/plots"
 
-# the event loop and the benchmark thread are pinned by the benchmarks themselves, on two distinct physical cores.
+# the event loop, the benchmark thread and the background poster are pinned by the benchmarks themselves, on distinct physical cores.
 export LOOP_CPU="${LOOP_CPU:-2}"
 export BENCH_CPU="${BENCH_CPU:-4}"
+export POSTER_CPU="${POSTER_CPU:-7}"
 
 cmake -S "$PROJECT_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
 rm -f "$BUILD_DIR"/benchmarks/performance/bench_*
@@ -38,28 +39,34 @@ if [ -r /sys/devices/system/cpu/cpu"$LOOP_CPU"/cpufreq/scaling_max_freq ]; then
 fi
 
 REPETITIONS="${REPETITIONS:-5}"
+LIBRARIES="${LIBRARIES:-}"
+SCENARIOS="${SCENARIOS:-}"
 
-export IO_BENCH_SAMPLES_DIR="$RESULTS_DIR/runs/samples"
-rm -rf "$RESULTS_DIR/runs"
-mkdir -p "$IO_BENCH_SAMPLES_DIR"
+[ -n "$LIBRARIES$SCENARIOS" ] || rm -rf "$RESULTS_DIR/runs"
 
 echo ""
-echo "=== Running benchmarks ($REPETITIONS repetitions, loop on CPU $LOOP_CPU, benchmark thread on CPU $BENCH_CPU) ==="
+echo "=== Running benchmarks ($REPETITIONS repetitions, loop on CPU $LOOP_CPU, benchmark thread on CPU $BENCH_CPU, poster on CPU $POSTER_CPU) ==="
 failed=0
 for rep in $(seq "$REPETITIONS"); do
-    for bench in "$BUILD_DIR"/benchmarks/performance/bench_*; do
-        [ -x "$bench" ] || continue
-        name="$(basename "$bench")"
-        name="${name#bench_}"
-        echo "  repetition $rep/$REPETITIONS: $name"
-        if ! timeout --signal=ABRT "${BENCH_TIMEOUT:-600}" "$bench" \
-            --benchmark_format=json \
-            --benchmark_out="$RESULTS_DIR/runs/${name}_$rep.json" \
-            --benchmark_min_warmup_time=0.2 ${BENCH_ARGS:-} > /dev/null; then
-            echo "  FAILED: $name, repetition $rep" >&2
-            rm -f "$RESULTS_DIR/runs/${name}_$rep.json"
-            failed=$((failed + 1))
-        fi
+    export IO_BENCH_SAMPLES_DIR="$RESULTS_DIR/runs/samples/$rep"
+    mkdir -p "$IO_BENCH_SAMPLES_DIR"
+    for scenario in ${SCENARIOS:-pingpong pump churn disk post timer mixed idle}; do
+        for bench in "$BUILD_DIR"/benchmarks/performance/bench_{reactor,proactor}_"$scenario"_*; do
+            [ -x "$bench" ] || continue
+            name="$(basename "$bench")"
+            name="${name#bench_}"
+            library="${name#*_*_}"
+            [ -z "$LIBRARIES" ] || [[ " $LIBRARIES " == *" ${library%%_*} "* ]] || continue
+            echo "  repetition $rep/$REPETITIONS: $name"
+            if ! timeout --signal=ABRT "${BENCH_TIMEOUT:-600}" "$bench" \
+                --benchmark_format=json \
+                --benchmark_out="$RESULTS_DIR/runs/${name}_$rep.json" \
+                --benchmark_min_warmup_time=0.2 ${BENCH_ARGS:-} > /dev/null; then
+                echo "  FAILED: $name, repetition $rep" >&2
+                rm -f "$RESULTS_DIR/runs/${name}_$rep.json"
+                failed=$((failed + 1))
+            fi
+        done
     done
 done
 

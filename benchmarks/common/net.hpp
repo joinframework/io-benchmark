@@ -146,6 +146,23 @@ namespace bench
     }
 
     /**
+     * @brief create a non-blocking loopback TCP listening socket.
+     * @return listening socket.
+     */
+    inline int tcpListener ()
+    {
+        using namespace details;
+
+        int listener = checked (socket (AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0), "socket");
+        int one = 1;
+        checked (setsockopt (listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof (one)), "setsockopt");
+        sockaddr_in addr = loopback ();
+        checked (bind (listener, reinterpret_cast<sockaddr*> (&addr), sizeof (addr)), "bind");
+        checked (listen (listener, SOMAXCONN), "listen");
+        return listener;
+    }
+
+    /**
      * @brief create a connected UDP pair over loopback.
      * @return socket pair.
      */

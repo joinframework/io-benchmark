@@ -1,6 +1,6 @@
 # AGENTS.md
 
-**io-benchmark**: compares C and C++ asynchronous I/O libraries on Linux (ACE, Boost.Asio, Join, libev, libevent, libuv) in two models, reactor (readiness) and proactor (completion): TCP/UDP ping-pong, TCP pump, cross-thread post, idle loop (latency and CPU of a quiet loop), plus the CPU, context switches, allocations and memory of each loop. Adapter contract in `README.md`, scenarios in `benchmarks/common/{scenarios,reactor_scenarios,proactor_scenarios}.hpp`, one adapter per library and model (`benchmarks/adapters/<reactor|proactor>/<library>.hpp`), one Google Benchmark binary per model, scenario and library (`bench_<model>_<scenario>_<library>[_<backend>]`, declared by `add_io_benches` in `benchmarks/performance/CMakeLists.txt`). Dependencies are fetched by `cmake/deps.cmake` (Join from `main`); `FETCHCONTENT_SOURCE_DIR_<NAME>` points one to a local checkout. Raw results in `results/runs/` (gitignored), plots in `plots/` (committed), README tables and prose written from them.
+**io-benchmark**: compares C and C++ asynchronous I/O libraries on Linux (ACE, Boost.Asio, Join, libev, libevent, libuv) in two models, reactor (readiness) and proactor (completion): TCP/UDP ping-pong, TCP pump, connection churn, random file reads (proactor only; ACE there for files only), cross-thread post, timers, mixed load (posts and a timer during ping-pong), idle loop (latency and CPU of a quiet loop), plus the CPU, context switches, allocations and memory of each loop. Adapter contract in `README.md`, scenarios in `benchmarks/common/{scenarios,reactor_scenarios,proactor_scenarios}.hpp`, one adapter per library and model (`benchmarks/adapters/<reactor|proactor>/<library>.hpp`), one Google Benchmark binary per model, scenario and library (`bench_<model>_<scenario>_<library>[_<backend>]`, declared by `add_io_benches` in `benchmarks/performance/CMakeLists.txt`). Dependencies are fetched by `cmake/deps.cmake` (Join from `main`); `FETCHCONTENT_SOURCE_DIR_<NAME>` points one to a local checkout. Raw results in `results/runs/` (gitignored), plots in `plots/` (committed), README tables and prose written from them.
 
 ## Build and run
 
@@ -9,7 +9,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)
 ./scripts/run_bench.sh
 ```
 
-Requires liburing >= 2.3. The binaries pin their own threads (`LOOP_CPU` and `BENCH_CPU` from the environment, `SQPOLL_CPU` at configure time): never wrap them in `taskset`.
+Requires liburing >= 2.3. The binaries pin their own threads (`LOOP_CPU`, `BENCH_CPU` and `POSTER_CPU` from the environment, `SQPOLL_CPU` at configure time): never wrap them in `taskset`. The disk scenario reads `IO_BENCH_FILE` (default `/var/tmp/io-benchmark.dat`, 1 GiB, written on its first run).
 
 ## Agent files
 

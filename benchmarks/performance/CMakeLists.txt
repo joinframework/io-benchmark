@@ -2,8 +2,16 @@
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # one executable per model, scenario and configuration: bench_<model>_<scenario>_<library>.
+# FILES adds the disk scenario to a proactor with asynchronous files; FILES_ONLY keeps only that scenario.
 function(add_io_benches model library header)
-    cmake_parse_arguments(ARG "" "" "ADAPTERS;LINK;DEFINITIONS" ${ARGN})
+    cmake_parse_arguments(ARG "FILES;FILES_ONLY" "" "ADAPTERS;LINK;DEFINITIONS" ${ARGN})
+    if(ARG_FILES_ONLY)
+        set(scenarios disk)
+    elseif(ARG_FILES)
+        set(scenarios pingpong pump churn disk post timer mixed idle)
+    else()
+        set(scenarios pingpong pump churn post timer mixed idle)
+    endif()
     set(adapters "")
     foreach(adapter ${ARG_ADAPTERS})
         string(APPEND adapters "IO_BENCH_ADAPTER(${adapter}) ")
@@ -11,7 +19,7 @@ function(add_io_benches model library header)
     string(SUBSTRING ${model} 0 1 initial)
     string(TOUPPER ${initial} initial)
     string(SUBSTRING ${model} 1 -1 rest)
-    foreach(scenario pingpong pump post idle)
+    foreach(scenario ${scenarios})
         set(target bench_${model}_${scenario}_${library})
         add_executable(${target} bench_${scenario}.cpp $<TARGET_OBJECTS:alloc_stats>)
         target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks)
@@ -27,7 +35,7 @@ function(add_io_benches model library header)
     endforeach()
 endfunction()
 
-# CPU the io_uring SQPOLL thread of Join is pinned to: a third physical core, apart from LOOP_CPU and BENCH_CPU.
+# CPU the io_uring SQPOLL thread of Join is pinned to: a third physical core, apart from LOOP_CPU, BENCH_CPU and POSTER_CPU.
 set(SQPOLL_CPU 6 CACHE STRING "CPU of the Join io_uring SQPOLL thread")
 
 # proactor model (completion): the library performs the I/O.
@@ -37,15 +45,18 @@ add_io_benches(proactor asio_epoll asio.hpp
 )
 add_io_benches(proactor asio_io_uring asio.hpp
     ADAPTERS    AsioIoUringAdapter
+    FILES
     LINK        Boost::asio PkgConfig::LIBURING
     DEFINITIONS BOOST_ASIO_HAS_IO_URING BOOST_ASIO_DISABLE_EPOLL
 )
 add_io_benches(proactor join_epoll join.hpp
     ADAPTERS JoinEpollAdapter
+    FILES
     LINK     join::epoll
 )
 add_io_benches(proactor join_io_uring join.hpp
     ADAPTERS    JoinIoUringDefaultAdapter JoinIoUringHybridAdapter JoinIoUringSqpollAdapter
+    FILES
     LINK        join::io_uring
     DEFINITIONS IO_BENCH_SQPOLL_CPU=${SQPOLL_CPU}
 )
@@ -71,5 +82,12 @@ add_io_benches(reactor libuv libuv.hpp
 # ACE reactor: ACE_Reactor over ACE_Dev_Poll_Reactor (epoll).
 add_io_benches(reactor ace ace.hpp
     ADAPTERS AceReactorAdapter
+    LINK     ace::ace
+)
+
+# ACE proactor: POSIX AIO, regular files only (its sockets go through glibc AIO helper threads, not an event loop).
+add_io_benches(proactor ace ace.hpp
+    ADAPTERS AceProactorAdapter
+    FILES_ONLY
     LINK     ace::ace
 )

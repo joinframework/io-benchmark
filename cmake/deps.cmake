@@ -60,7 +60,7 @@ add_library(join::io_uring ALIAS join_core_io_uring)
 # Boost.Asio is header-only; the io_uring backend is selected by compile definitions on the adapter.
 FetchContent_Declare(
     Boost
-    URL https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.xz
+    URL https://github.com/boostorg/boost/releases/download/boost-1.93.0/boost-1.93.0-cmake.tar.xz
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 set(BOOST_INCLUDE_LIBRARIES asio)
@@ -121,8 +121,8 @@ target_link_libraries(libev PUBLIC m)
 # -march=native as the other libraries.
 FetchContent_Declare(
     ace
-    URL      https://github.com/DOCGroup/ACE_TAO/releases/download/ACE%2BTAO-8_0_6/ACE-8.0.6.tar.bz2
-    URL_HASH MD5=67bf9886caecae52f689c3a59fa8f945
+    URL      https://github.com/DOCGroup/ACE_TAO/releases/download/ACE%2BTAO-8_0_8/ACE-8.0.8.tar.bz2
+    URL_HASH MD5=cd08c02245d375c7b918f23274772ae9
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(ace)

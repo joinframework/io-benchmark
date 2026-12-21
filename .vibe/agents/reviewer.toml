@@ -11,7 +11,7 @@ Default: `git diff HEAD` (staged + unstaged) plus `git status --short --untracke
 
 ## Check, in priority order
 
-1. **Measurement**: what a batch times (`UseRealTime`, warm-up batch outside the timed loop), operation counts versus `SetItemsProcessed` and the `RunProbe`/`MemoryProbe` counters, latency recording on the client, termination conditions that can hang or stop early, median of repetitions with min–max and pooled latency samples, spread and name parsing in `plot.py`.
+1. **Measurement**: what a batch times (`UseRealTime`, warm-up batch outside the timed loop), operation counts versus `SetItemsProcessed` and the `RunProbe`/`MemoryProbe` counters, latency recording on the client, termination conditions that can hang or stop early, median of repetitions and pooled latency samples, spread and name parsing in `plot.py`.
 2. **Fairness** (skill `fairness`): same scenario code, sockets and buffers within a model; the adapter rules of `reactor_scenarios.hpp` / `proactor_scenarios.hpp`; per-operation work an adapter adds; native mechanism versus the shared `TaskQueue`.
 3. **Correctness**: races between the loop thread and the benchmark thread, completions delivered inline, callbacks after the adapter's destructor, descriptor ownership and close, thread pinning.
 4. **Conventions**: skills `cpp-style` and `fairness`; README in line with the code and the numbers.

@@ -35,12 +35,30 @@
 // C++.
 #include <memory>
 #include <vector>
+#include <chrono>
 
 // C.
 #include <sys/epoll.h>
 
 namespace bench
 {
+    /**
+     * @brief Join process initialization.
+     */
+    struct JoinInit
+    {
+        /**
+         * @brief create instance.
+         */
+        JoinInit () noexcept
+        {
+            join::Rdtsc::calibrate ();
+        }
+    };
+
+    /// cycle counter calibrated once, at process start.
+    inline const JoinInit joinInit;
+
     /**
      * @brief Join reactor adapter.
      */
@@ -67,6 +85,7 @@ namespace bench
             int fd = -1;                /**< watched descriptor. */
             ReadyCallback cb = nullptr; /**< readiness callback. */
             void* ctx = nullptr;        /**< callback context. */
+            Watch* next = nullptr;      /**< next free watch. */
 
         protected:
             /**
@@ -90,11 +109,20 @@ namespace bench
         };
 
         /**
+         * @brief timer.
+         */
+        struct Timer
+        {
+            int id = -1;                /**< wheel timer handle. */
+            TimerCallback cb = nullptr; /**< expiry callback. */
+            void* ctx = nullptr;        /**< callback context. */
+        };
+
+        /**
          * @brief create instance.
          */
         JoinReactorAdapter ()
         {
-            join::Rdtsc::calibrate ();
             _thread.start ([this] {
                 _reactor.run ();
             });
@@ -137,6 +165,7 @@ namespace bench
         {
             _reactor.stop ();
             _thread.join ();
+            _timers.clear ();
             _watches.clear ();
         }
 
@@ -178,13 +207,21 @@ namespace bench
          */
         Watch* watch (int fd, bool read, bool write, ReadyCallback cb, void* ctx)
         {
-            auto watch = std::make_unique<Watch> ();
+            Watch* watch = _free;
+            if (watch != nullptr)
+            {
+                _free = watch->next;
+            }
+            else
+            {
+                _watches.push_back (std::make_unique<Watch> ());
+                watch = _watches.back ().get ();
+            }
             watch->fd = fd;
             watch->cb = cb;
             watch->ctx = ctx;
-            _watches.push_back (std::move (watch));
-            want (_watches.back ().get (), read, write);
-            return _watches.back ().get ();
+            want (watch, read, write);
+            return watch;
         }
 
         /**
@@ -208,6 +245,63 @@ namespace bench
             if (err == -1 && (read || write))
             {
                 fatal ("join reactor", join::lastError.value ());
+            }
+        }
+
+        /**
+         * @brief stop watching a descriptor, closed by the scenario afterwards.
+         * @param watch watch.
+         */
+        void unwatch (Watch* watch)
+        {
+            want (watch, false, false);
+            watch->next = _free;
+            _free = watch;
+        }
+
+        /**
+         * @brief create a timer.
+         * @param cb expiry callback.
+         * @param ctx callback context.
+         * @return timer.
+         */
+        Timer* timer (TimerCallback cb, void* ctx)
+        {
+            auto timer = std::make_unique<Timer> ();
+            timer->cb = cb;
+            timer->ctx = ctx;
+            _timers.push_back (std::move (timer));
+            return _timers.back ().get ();
+        }
+
+        /**
+         * @brief arm a timer, replacing its pending expiry.
+         * @param timer timer.
+         * @param delay delay before expiry.
+         */
+        void arm (Timer* timer, std::chrono::nanoseconds delay)
+        {
+            cancel (timer);
+            timer->id = _reactor.wheel ().setOneShot (delay, [timer] () {
+                timer->id = -1;
+                timer->cb (timer->ctx);
+            });
+            if (timer->id == -1)
+            {
+                fatal ("join wheel", join::lastError.value ());
+            }
+        }
+
+        /**
+         * @brief cancel a timer.
+         * @param timer timer.
+         */
+        void cancel (Timer* timer)
+        {
+            if (timer->id != -1)
+            {
+                _reactor.wheel ().cancel (timer->id);
+                timer->id = -1;
             }
         }
 
@@ -236,6 +330,12 @@ namespace bench
 
         /// watches.
         std::vector<std::unique_ptr<Watch>> _watches;
+
+        /// free watches.
+        Watch* _free = nullptr;
+
+        /// timers.
+        std::vector<std::unique_ptr<Timer>> _timers;
 
         /// loop thread.
         LoopThread _thread;
