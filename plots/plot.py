@@ -108,7 +108,7 @@ def median_runs(df: pd.DataFrame) -> pd.DataFrame:
 def pooled_latency(samples_dir: Path, adapters: dict) -> pd.DataFrame:
     """Latency percentiles of every case that dumped its samples, every repetition pooled."""
     pooled = {}
-    for path in samples_dir.glob("*.u32"):
+    for path in samples_dir.rglob("*.u32"):
         model, scenario, variant, adapter, arg = path.name.split(".")[0].split("_")
         if adapter in adapters:
             pooled.setdefault((model, scenario, variant, int(arg), adapters[adapter]), []).append(
@@ -299,15 +299,17 @@ def plot_mixed(df: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> Non
                      _per_model(df, "Mixed", "Tcp", conns, lambda c: c["items"] / 1e3)))
         plain = _per_model(df, "PingPong", "Tcp", conns, lambda c: c["items"])
         busy = _per_model(df, "Mixed", "Tcp", conns, lambda c: c["items"])
-        rows.append((f"Throughput lost to the background load, {conns} {label}", "Loss (%, lower is better)", "{:.1f}",
-                     {m: ((plain[m] - busy[m]) / plain[m] * 100).dropna() for m in busy}))
+        rows.append((f"Throughput with the background load, {conns} {label}, against the plain ping-pong",
+                     "% of the plain ping-pong (100 = no effect, higher is better)", "{:.0f}",
+                     {m: (busy[m] / plain[m] * 100).dropna() for m in busy}))
     for column, pct in [("lat_p50", "p50"), ("lat_p99", "p99")]:
         rows.append((f"Round trip with {load}, 1 connection: {pct}", "Round trip (µs, lower is better)", "{:.1f}",
                      _per_model(latency, "Mixed", "Tcp", 1, lambda c, col=column: c[col] / 1e3)))
         plain = _per_model(latency, "PingPong", "Tcp", 1, lambda c, col=column: c[col] / 1e3)
         busy = _per_model(latency, "Mixed", "Tcp", 1, lambda c, col=column: c[col] / 1e3)
-        rows.append((f"Round trip added by the background load, 1 connection: {pct}", "Added (µs, lower is better)",
-                     "{:.1f}", {m: (busy[m] - plain[m]).dropna() for m in busy}))
+        rows.append((f"Round trip with the background load, 1 connection: {pct}, against the plain ping-pong",
+                     "% of the plain ping-pong (100 = no effect, lower is better)", "{:.0f}",
+                     {m: (busy[m] / plain[m] * 100).dropna() for m in busy}))
     for conns in args:
         label = "connection" if conns == 1 else "connections"
         rows.append((f"CPU of the loop and its helper threads with {load}, {conns} {label}",

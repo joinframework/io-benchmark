@@ -39,20 +39,24 @@ if [ -r /sys/devices/system/cpu/cpu"$LOOP_CPU"/cpufreq/scaling_max_freq ]; then
 fi
 
 REPETITIONS="${REPETITIONS:-5}"
+LIBRARIES="${LIBRARIES:-}"
+SCENARIOS="${SCENARIOS:-}"
 
-export IO_BENCH_SAMPLES_DIR="$RESULTS_DIR/runs/samples"
-rm -rf "$RESULTS_DIR/runs"
-mkdir -p "$IO_BENCH_SAMPLES_DIR"
+[ -n "$LIBRARIES$SCENARIOS" ] || rm -rf "$RESULTS_DIR/runs"
 
 echo ""
 echo "=== Running benchmarks ($REPETITIONS repetitions, loop on CPU $LOOP_CPU, benchmark thread on CPU $BENCH_CPU, poster on CPU $POSTER_CPU) ==="
 failed=0
 for rep in $(seq "$REPETITIONS"); do
-    for scenario in pingpong pump churn disk post timer mixed idle; do
+    export IO_BENCH_SAMPLES_DIR="$RESULTS_DIR/runs/samples/$rep"
+    mkdir -p "$IO_BENCH_SAMPLES_DIR"
+    for scenario in ${SCENARIOS:-pingpong pump churn disk post timer mixed idle}; do
         for bench in "$BUILD_DIR"/benchmarks/performance/bench_{reactor,proactor}_"$scenario"_*; do
             [ -x "$bench" ] || continue
             name="$(basename "$bench")"
             name="${name#bench_}"
+            library="${name#*_*_}"
+            [ -z "$LIBRARIES" ] || [[ " $LIBRARIES " == *" ${library%%_*} "* ]] || continue
             echo "  repetition $rep/$REPETITIONS: $name"
             if ! timeout --signal=ABRT "${BENCH_TIMEOUT:-600}" "$bench" \
                 --benchmark_format=json \

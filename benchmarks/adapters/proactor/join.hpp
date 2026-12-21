@@ -51,6 +51,23 @@
 namespace bench
 {
     /**
+     * @brief Join process initialization.
+     */
+    struct JoinInit
+    {
+        /**
+         * @brief create instance.
+         */
+        JoinInit () noexcept
+        {
+            join::Rdtsc::calibrate ();
+        }
+    };
+
+    /// cycle counter calibrated once, at process start.
+    inline const JoinInit joinInit;
+
+    /**
      * @brief Join proactor adapter base.
      */
     template <typename Proactor>
@@ -83,15 +100,16 @@ namespace bench
          */
         struct Stream
         {
-            JoinAdapterBase* owner = nullptr; /**< owning adapter. */
-            Proto proto;                      /**< transport. */
-            std::optional<TcpSocket> tcp;     /**< TCP socket. */
-            std::unique_ptr<UdpSocket> udp;   /**< UDP socket. */
-            IoCallback rcb = nullptr;         /**< read callback. */
-            void* rctx = nullptr;             /**< read callback context. */
-            IoCallback wcb = nullptr;         /**< write callback. */
-            void* wctx = nullptr;             /**< write callback context. */
-            Stream* next = nullptr;           /**< next free stream. */
+            JoinAdapterBase* owner = nullptr;                     /**< owning adapter. */
+            Proto proto;                                          /**< transport. */
+            std::unique_ptr<join::Tcp::AsyncAllocator> allocator; /**< operations storage of accepted sockets. */
+            std::optional<TcpSocket> tcp;                         /**< TCP socket. */
+            std::unique_ptr<UdpSocket> udp;                       /**< UDP socket. */
+            IoCallback rcb = nullptr;                             /**< read callback. */
+            void* rctx = nullptr;                                 /**< read callback context. */
+            IoCallback wcb = nullptr;                             /**< write callback. */
+            void* wctx = nullptr;                                 /**< write callback context. */
+            Stream* next = nullptr;                               /**< next free stream. */
         };
 
         /**
@@ -130,7 +148,6 @@ namespace bench
          */
         JoinAdapterBase ()
         {
-            join::Rdtsc::calibrate ();
             _thread.start ([this] {
                 _proactor.run ();
             });
@@ -407,9 +424,13 @@ namespace bench
                     _streams.push_back (std::make_unique<Stream> ());
                     stream = _streams.back ().get ();
                 }
+                if (!stream->allocator)
+                {
+                    stream->allocator = std::make_unique<join::Tcp::AsyncAllocator> ();
+                }
                 stream->owner = this;
                 stream->proto = Proto::Tcp;
-                stream->tcp.emplace (std::move (sock), _proactor);
+                stream->tcp.emplace (std::move (sock), *stream->allocator, _proactor);
                 listener->cb (listener->ctx, stream, 0);
             };
             if (listener->acceptor->asyncAccept (handler, SOCK_NONBLOCK | SOCK_CLOEXEC, false) == -1)

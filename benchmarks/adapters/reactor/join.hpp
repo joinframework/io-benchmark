@@ -43,6 +43,23 @@
 namespace bench
 {
     /**
+     * @brief Join process initialization.
+     */
+    struct JoinInit
+    {
+        /**
+         * @brief create instance.
+         */
+        JoinInit () noexcept
+        {
+            join::Rdtsc::calibrate ();
+        }
+    };
+
+    /// cycle counter calibrated once, at process start.
+    inline const JoinInit joinInit;
+
+    /**
      * @brief Join reactor adapter.
      */
     class JoinReactorAdapter final
@@ -106,7 +123,6 @@ namespace bench
          */
         JoinReactorAdapter ()
         {
-            join::Rdtsc::calibrate ();
             _thread.start ([this] {
                 _reactor.run ();
             });
