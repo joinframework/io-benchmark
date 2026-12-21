@@ -272,7 +272,7 @@ Every library uses its own timer: Join the timer wheel of its loop (`wheel ().se
 
 - **Delay**: the loop arms a one-shot timer of 0.1, 1 or 10 ms, then waits for it to expire; the delay from arming to expiry is recorded on the loop thread, and its excess over the requested delay is the lateness (p50 and p99). libuv takes whole milliseconds and does not run the 0.1 ms case. Join's loop lowers the timer slack of its thread to 1 ns; the others keep the kernel default (50 µs). libev, libevent and libuv arm a timer from the loop time cached at the start of the iteration, which may be stale, so a timer can expire before its delay; the adapters keep that default and do not refresh the cache before arming (`ev_now_update`, `event_base_update_cache_time`, `uv_update_time`). The loops also time their wait differently: libev and libevent round the `epoll_wait` timeout up to whole milliseconds, ACE (`ACE_Dev_Poll_Reactor`) truncates it to whole milliseconds and calls `epoll_wait` with a zero timeout, spinning, for the last fraction of a millisecond, while Join and Asio wait to the nanosecond. Below 1 ms the lateness mostly shows that granularity, and the loop CPU shows ACE's spin.
 - **Cancel**: the loop arms 128 timers of 30 s, then cancels them all, 64 rounds per batch so that the post that starts the batch does not weigh; throughput of arm-and-cancel pairs and allocations per pair. 128 stays within the default capacity of Join's wheel (256 timers).
-- **Re-arm**: the TCP ping-pong with 128 connections, where every received message re-arms a 30 s idle timeout on its connection, as a server does; compared with the plain ping-pong, the loss of throughput is the cost of the re-arm.
+- **Re-arm**: the TCP ping-pong with 128 connections, where every received message re-arms a 30 s idle timeout on its connection, as a server does; its throughput as a percentage of the plain ping-pong (100% = no effect) shows the cost of the re-arm.
 
 ### Mixed
 
@@ -419,7 +419,7 @@ A one-shot timer on a quiet loop (lateness at 0.1, 1 and 10 ms, and the CPU it c
 
 **Arm and cancel**: **libev** 86 M pairs per second, **libevent** 26 M/s, **Join** 20.6 to 20.8 M/s in both models, **libuv** 11.7 M/s, **Asio** 7.7 to 8.1 M/s, where every cancel queues an aborted completion that the loop runs later, **ACE** 4.9 M/s with one allocation per arm. No other library allocates.
 
-**Re-arm per message**: against the plain ping-pong with 128 connections, the re-armed timeout costs the **Join** reactor, **libev**, **libevent** and **libuv** 0.5% or less, within the spread, the **Join** proactors 0.3 to 1.3%, **Asio** 1.0 to 2.5% and **ACE** 5.7%, with one allocation per re-arm.
+**Re-arm per message**: against the plain ping-pong with 128 connections, the **Join** reactor, **libev**, **libevent** and **libuv** keep 99.5% of their throughput or more, within the spread, the **Join** proactors 98.7 to 99.7%, **Asio** 97.5 to 99.0% and **ACE** 94.3%, with one allocation per re-arm.
 
 ### Mixed
 

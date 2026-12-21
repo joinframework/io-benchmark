@@ -389,9 +389,9 @@ def plot_timers(df: pd.DataFrame, latency: pd.DataFrame, output_dir: Path) -> No
                      _per_model(df, "Timer", "Rearm", conns, lambda c: c["items"] / 1e3)))
         plain = _per_model(df, "PingPong", "Tcp", conns, lambda c: c["items"])
         rearm = _per_model(df, "Timer", "Rearm", conns, lambda c: c["items"])
-        loss = {m: ((plain[m] - rearm[m]) / plain[m] * 100).dropna() for m in rearm}
-        rows.append((f"Throughput lost to the re-arm, against the plain TCP ping-pong", "Loss (%, lower is better)",
-                     "{:.1f}", loss))
+        rows.append((f"Throughput with the re-arm, against the plain TCP ping-pong",
+                     "% of the plain ping-pong (100 = no effect, higher is better)", "{:.1f}",
+                     {m: (rearm[m] / plain[m] * 100).dropna() for m in rearm}))
     _figure(rows, "I/O Benchmark: Timers", output_dir / "timers.png")
 
 
